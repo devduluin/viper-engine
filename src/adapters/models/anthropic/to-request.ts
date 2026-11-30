@@ -7,7 +7,7 @@ import type { AssistantMessage, Message, ToolResultMessage } from '../../../cont
 import type { ModelRequest, ModelToolDefinition } from '../../../contracts/models/gateway.js';
 import type { AssistantReplayCache } from './replay-cache.js';
 import { assistantKey } from './replay-cache.js';
-import { cachedPrefix } from './prompt-cache.js';
+import { anchorHistory, cachedPrefix } from './prompt-cache.js';
 import type { PromptCacheSettings } from './prompt-cache.js';
 
 export type AnthropicEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
@@ -120,7 +120,7 @@ export function toAnthropicParams(
 ): BetaMessageStreamParams {
   const { system, messages } = toMessages(request, cache);
   return {
-    model: request.model, max_tokens: request.maxOutputTokens, messages,
+    model: request.model, max_tokens: request.maxOutputTokens, messages: anchorHistory(messages, settings.promptCache),
     ...cachedPrefix(system, request.tools.map(tool), settings.promptCache),
     thinking: { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } },
     output_config: {
