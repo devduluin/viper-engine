@@ -25,6 +25,8 @@ export function createModelGateway(config: AnthropicModelConfig, clock: Clock = 
   const client = new Anthropic({ apiKey: config.apiKey, maxRetries: config.maxRetries });
   return new AnthropicModelGateway({
     api: client.beta.messages, clock,
+    // Prompt-cache diagnostics, logged only for calls that wrote a large part of the request to the cache.
+    onDiagnostics: event => { if (event.cacheWriteTokens > 20_000) console.warn(JSON.stringify({ event: 'viper_anthropic_cache_write', ...event })); },
     ...(runEffort === undefined ? {} : { resolveEffort: (request: { readonly runId: string }) => runEffort(request.runId) }),
     settings: { effort: config.effort, fallbacks: config.fallbacks,
       ...(config.promptCache.enabled ? { promptCache: { ttl: config.promptCache.ttl } } : {}) },

@@ -37,6 +37,32 @@ export interface AnthropicGatewayOptions {
   readonly resolveEffort?: (request: ModelRequest) => Promise<AnthropicEffort | undefined>;
   readonly replayCache?: AssistantReplayCache;
   readonly requestTimeoutMs?: number;
+  /** Prompt-cache diagnostics per call (which history turns carry replayed thinking, and what the provider cached). */
+  readonly onDiagnostics?: (event: AnthropicCallDiagnostics) => void;
+}
+
+export interface AnthropicCallDiagnostics {
+  readonly runId: string;
+  readonly modelCallId: string;
+  readonly assistantTurns: number;
+  /** Assistant turns sent with replayed thinking blocks, and the wire index of the first one (-1 = none). */
+  readonly thinkingTurns: number;
+  readonly firstThinkingIndex: number;
+  readonly cacheReadTokens: number;
+  readonly cacheWriteTokens: number;
+}
+
+function thinkingShape(params: BetaMessageStreamParams) {
+  let thinkingTurns = 0, firstThinkingIndex = -1, assistantTurns = 0;
+  params.messages.forEach((message, index) => {
+    if (message.role !== 'assistant') return;
+    assistantTurns++;
+    const thinking = Array.isArray(message.content) && message.content.some(block => block.type === 'thinking' || block.type === 'redacted_thinking');
+    if (!thinking) return;
+    thinkingTurns++;
+    if (firstThinkingIndex === -1) firstThinkingIndex = index;
+  });
+  return { assistantTurns, thinkingTurns, firstThinkingIndex };
 }
 
 export const ANTHROPIC_CAPABILITIES: ModelCapabilities = Object.freeze({
@@ -93,6 +119,7 @@ export class AnthropicModelGateway implements ModelGateway {
     const params = toAnthropicParams(request, settings, this.cache);
     try {
       const { message, usage } = await this.call(params, request, options, now);
+      this.report(params, request, usage);
       const result = interpretMessage(message);
       if (!result.ok) return { ok: false, error: result.error, usage };
       this.cache.remember(assistantKey(request, decisionShape(result.decision)), message.content);
@@ -100,6 +127,14 @@ export class AnthropicModelGateway implements ModelGateway {
     } catch (error) {
       return { ok: false, error: modelFailureFrom(error, options.signal), usage: UNAVAILABLE };
     }
+  }
+
+  private report(params: BetaMessageStreamParams, request: ModelRequest, usage: ModelUsage) {
+    if (this.options.onDiagnostics === undefined) return;
+    try {
+      this.options.onDiagnostics({ runId: String(request.runId), modelCallId: String(request.modelCallId), ...thinkingShape(params),
+        cacheReadTokens: usage.cacheReadTokens ?? 0, cacheWriteTokens: usage.cacheWriteTokens ?? 0 });
+    } catch { /* diagnostics never affect a call */ }
   }
 
   private async call(params: BetaMessageStreamParams, request: ModelRequest, options: ModelCallOptions, now: number): Promise<{
