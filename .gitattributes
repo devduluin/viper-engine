@@ -1,0 +1,2 @@
+# Fixtures are compared byte-for-byte (e.g. the pinned OpenAPI sha256): never convert their line endings.
+tests/fixtures/** -text
