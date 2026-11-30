@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { ModelResult } from '../../../src/contracts/models/gateway.js';
+import { callsOf, finalText, harness, run, StubMcp, success, USAGE } from './harness.js';
+
+const cutOff: ModelResult = { ok: false, error: { code: 'output_limit', message: 'Model output reached max_tokens', retryable: false }, usage: USAGE };
+const text = (value: { content: readonly { type: string; text?: string }[] }) => value.content.map(block => block.text ?? '').join('');
+
+test('a cut-off answer is retried with a larger output allowance and a transient instruction, then the run completes', async () => {
+  const mcp = new StubMcp(() => success({}));
+  const h = harness([cutOff, finalText('Done in pieces')], mcp, { input: { maxOutputTokens: 1000 } });
+  const result = await run(h);
+  assert.deepEqual([result.status, result.reason], ['completed', 'final_answer']);
+  assert.equal(result.modelCalls, 2, 'the retry is an ordinary charged model call');
+  assert.equal(h.model.requests[0]?.maxOutputTokens, 1000);
+  assert.equal(h.model.requests[1]?.maxOutputTokens, 2000);
+  const hint = h.model.requests[1]?.messages.find(message => message.role === 'system' && text(message).includes('cut off'));
+  assert.ok(hint, 'the retry tells the model to split the work');
+  assert.deepEqual(result.messages.map(message => message.role), ['assistant'], 'the hint is never stored as history');
+});
+
+test('cut-off retries are bounded; the run then fails as a model failure without dispatching', async () => {
+  const mcp = new StubMcp(() => assert.fail('no dispatch'));
+  const result = await run(harness([cutOff, cutOff, cutOff], mcp, { input: { maxOutputTokens: 1000 } }));
+  assert.deepEqual([result.status, result.reason], ['failed', 'model_failure']);
+  assert.equal(result.modelCalls, 3);
+});
+
+test('an unusable response is retried once and a valid one continues the run; recovery resets after success', async () => {
+  const mcp = new StubMcp(() => success({ ok: true }));
+  const h = harness([callsOf(['c1', 'lookup']), callsOf(['c1', 'lookup']), callsOf(['c2', 'lookup']), finalText('All good')], mcp);
+  const result = await run(h);
+  assert.deepEqual([result.status, result.reason], ['completed', 'final_answer']);
+  assert.deepEqual(mcp.calls.map(call => call.toolCallId), ['c1', 'c2']);
+  assert.equal(h.model.requests[3]?.messages.some(message => message.role === 'system' && text(message).includes('could not be used')), false,
+    'the transient instruction is gone once a response was usable');
+});
+
+test('reaching a limit ends with an explanation and a way to continue instead of a bare failure', async () => {
+  const mcp = new StubMcp(() => success({ ok: true }));
+  const result = await run(harness([callsOf(['a', 'lookup']), callsOf(['b', 'lookup']), finalText('never')], mcp, { input: { maxModelCalls: 2 } }));
+  assert.deepEqual([result.status, result.reason], ['failed', 'model_call_limit']);
+  const last = result.messages.at(-1);
+  assert.equal(last?.role, 'assistant');
+  assert.match(text(last!), /batas jumlah panggilan model/); assert.match(text(last!), /lanjut/);
+});
+
+const unreachable: ModelResult = { ok: false, error: { code: 'transport', message: 'Model provider unreachable', retryable: true }, usage: USAGE };
+
+test('a transient provider failure (network, overload) waits and retries, then the run continues', async () => {
+  const mcp = new StubMcp(() => success({}));
+  const h = harness([unreachable, unreachable, finalText('Back online')], mcp, { deps: { retryDelaysMs: [1, 1, 1] } });
+  const result = await run(h);
+  assert.deepEqual([result.status, result.reason], ['completed', 'final_answer']);
+  assert.equal(result.modelCalls, 3);
+});
+
+test('a provider that stays unreachable ends with a pause notice and a way to continue', async () => {
+  const mcp = new StubMcp(() => assert.fail('no dispatch'));
+  const result = await run(harness([unreachable, unreachable], mcp, { deps: { retryDelaysMs: [1] } }));
+  assert.deepEqual([result.status, result.reason], ['failed', 'model_failure']);
+  const last = result.messages.at(-1);
+  assert.equal(last?.role, 'assistant'); assert.match(text(last!), /tidak dapat dihubungi/); assert.match(text(last!), /lanjut/);
+});
+
+test('a transient wait never runs past the run deadline and Stop cancels it', async () => {
+  const mcp = new StubMcp(() => assert.fail('no dispatch'));
+  const late = await run(harness([unreachable], mcp, { deps: { retryDelaysMs: [600_000] } }));
+  assert.equal(late.reason, 'model_failure', 'a wait beyond the deadline is not attempted');
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), 20);
+  const stopped = await run(harness([unreachable, finalText('never')], mcp, { input: { signal: controller.signal }, deps: { retryDelaysMs: [60_000] } }));
+  assert.equal(stopped.status, 'cancelled');
+});

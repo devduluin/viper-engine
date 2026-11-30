@@ -11,7 +11,3 @@ artifacts/
 # Documentation
 docs/
 
-# Tests & test specifications
-tests/
-*.test.*
-*.spec.*
