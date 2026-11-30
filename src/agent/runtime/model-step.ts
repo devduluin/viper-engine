@@ -79,13 +79,25 @@ export async function requestDecision(context: StepContext): Promise<ModelStep> 
 
 function normalizeDecision(context: StepContext, value: unknown): ModelStep {
   let decision: ModelDecision;
-  try { decision = withRepairedArguments(context, parseModelDecision(value)); } catch { return { kind: 'invalid' }; }
+  try { decision = searchAlone(context, withRepairedArguments(context, parseModelDecision(value))); } catch { return { kind: 'invalid' }; }
   const assistant = assistantMessage(context, decision);
   if (assistant === undefined) return { kind: 'invalid' };
   const special = specialStep(context, decision, assistant);
   if (special !== undefined) return special;
   if (decision.kind === 'tool_calls') context.budget.propose(decision.calls, context.index);
   return { kind: 'decision', decision, assistant };
+}
+
+/**
+ * Tool search must be the only call of its step (its exchange is a transient projection). Models often batch it with
+ * the calls they intend to make next (seen with Claude Haiku 5.5, 2026-11-30): that used to be an invalid response, retried
+ * once and then the run failed. Now only the search runs; the other calls were never executed, and the model repeats
+ * them after it has seen the search result.
+ */
+function searchAlone(context: StepContext, decision: ModelDecision): ModelDecision {
+  if (decision.kind !== 'tool_calls' || !context.discovery.enabled || decision.calls.length < 2) return decision;
+  const search = decision.calls.find(call => call.name === TOOL_SEARCH_NAME);
+  return search === undefined ? decision : Object.freeze({ ...decision, calls: Object.freeze([search]) });
 }
 
 /**

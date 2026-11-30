@@ -32,11 +32,16 @@ test('a direct call to an authorized tool not yet loaded loads and runs it; unkn
   assert.equal(refused.toolCalls[0]?.failureCode, 'not_found');
 });
 
-test('mixed discovery/business batches are still refused', async () => {
+test('a search batched with business calls runs only the search; the business calls are never dispatched in that step', async () => {
   const mcp = new StubMcp(() => success({}));
   const mixed = callsOf(['search', TOOL_SEARCH_NAME, { query: 'save' }], ['write', 'save']);
-  const h = harness([mixed, mixed], mcp, { input: { toolDiscovery: { mode: 'on' } } });
-  const result = await run(h); assert.equal(mcp.calls.length, 0); assert.equal(result.reason, 'invalid_model_response');
+  const h = harness([mixed, callsOf(['write-2', 'save']), finalText('Done')], mcp, { input: { toolDiscovery: { mode: 'on' } } });
+  const result = await run(h);
+  assert.equal(result.status, 'completed', 'no longer an invalid response that fails the run');
+  assert.deepEqual(mcp.calls.map(call => call.toolCallId), ['write-2'], 'the batched business call never ran; the repeat after the search did');
+  assert.ok(h.model.requests[1]?.messages.some(message => message.role === 'tool' && message.toolCallId === 'search'));
+  assert.ok(!h.model.requests[1]?.messages.some(message => message.role === 'assistant' && message.toolCalls?.some(call => call.id === 'write')),
+    'the dropped call leaves no unanswered tool call in the history');
 });
 
 test('pinned core tools are offered from the first step by alias or remote name, without a search', async () => {
