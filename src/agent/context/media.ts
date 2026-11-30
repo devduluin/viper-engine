@@ -8,6 +8,12 @@ import type { Message } from '../../contracts/messages/message.js';
  * conversation failing. Budgets count each media block as a fixed allowance instead of its base64 size.
  */
 export const MAX_INLINE_MEDIA = 2;
+/**
+ * Media is inline only in the newest messages. With a count limit alone, every new image turned the 3rd newest one into a note
+ * wherever it was, often 40-100 messages back, and the provider prompt cache was rewritten from there (measured 2026-11-30:
+ * 4 of 5 deep prefix breaks on Claude, ~120k tokens each). Bounded by age, an image becomes a note only near the end.
+ */
+export const MAX_MEDIA_AGE_MESSAGES = 6;
 /** Conservative per-image estimate (a ~1.1 MP screenshot is ~1,500 tokens on current providers). */
 export const MEDIA_TOKEN_ALLOWANCE = 1600;
 export const MEDIA_BYTE_ALLOWANCE = 4096;
@@ -19,7 +25,7 @@ export function isMedia(block: ContentBlock): block is Extract<ContentBlock, { t
 }
 
 const NOTES = {
-  older: `omitted from context: only the ${MAX_INLINE_MEDIA} most recent are re-sent. Capture it again if you need to see it.`,
+  older: `omitted from context: only the ${MAX_INLINE_MEDIA} most recent images of the last ${MAX_MEDIA_AGE_MESSAGES} messages are re-sent. Capture or read it again if you need to see it.`,
   unsupported: 'omitted: the current model does not accept this input. Use the text description in this result.',
   oversize: 'omitted: larger than the per-image limit. Capture a smaller region (selector, no fullPage).',
 } as const;
@@ -30,16 +36,16 @@ function note(block: ContentBlock, reason: keyof typeof NOTES): ContentBlock {
 
 const oversize = (block: Extract<ContentBlock, { type: 'image' | 'audio' }>) => block.source.kind === 'inline' && block.source.data.length > MAX_MEDIA_BYTES;
 
-/** Keeps the newest MAX_INLINE_MEDIA supported media blocks inline; replaces the rest with notes. */
+/** Keeps the newest MAX_INLINE_MEDIA supported media blocks of the last MAX_MEDIA_AGE_MESSAGES messages inline; the rest become notes. */
 export function projectMedia(messages: readonly Message[], contentTypes: readonly ContentBlock['type'][]): readonly Message[] {
   let inline = 0;
-  const projected = [...messages].reverse().map(message => {
+  const projected = [...messages].reverse().map((message, age) => {
     if (!message.content.some(isMedia)) return message;
     const content = [...message.content].reverse().map(block => {
       if (!isMedia(block)) return block;
       if (!contentTypes.includes(block.type)) return note(block, 'unsupported');
       if (oversize(block)) return note(block, 'oversize');
-      return ++inline <= MAX_INLINE_MEDIA ? block : note(block, 'older');
+      return age < MAX_MEDIA_AGE_MESSAGES && ++inline <= MAX_INLINE_MEDIA ? block : note(block, 'older');
     }).reverse();
     return { ...message, content } as Message;
   });
