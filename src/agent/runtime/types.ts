@@ -70,7 +70,7 @@ export type RuntimeEvent =
   | { readonly type: 'model_call_finished'; readonly modelCallId: ModelCallId; readonly ok: boolean; readonly usage: ModelUsage; readonly failureCode?: ModelFailure['code']; readonly failureDetail?: string }
   | { readonly type: 'message_appended'; readonly message: Message; readonly decision?: 'final' | 'tool_calls' | 'needs_input' }
   | { readonly type: 'batch_finished' }
-  | { readonly type: 'run_stopped'; readonly status: RunLoopStatus; readonly reason: RunStopReason };
+  | { readonly type: 'run_stopped'; readonly status: RunLoopStatus; readonly reason: RunStopReason; readonly modelFailureCode?: ModelFailure['code'] };
 
 export type ClientToolOutcome =
   | { readonly outcome: 'success'; readonly data: JsonObject }

@@ -37,6 +37,7 @@ export const RESPONSE_SCHEMAS = {
     revision, ...stamps, eventCursor: cursor, lastEventSequence: sequence,
     cancelRequestedAt: instant, inputQuestion: text, pendingApprovals: array(ref('ApprovalView'), 32),
     finalMessage: ref('FinalMessage'), usage: ref('RunUsage'), context: ref('ContextReport'),
+    reason: object({ code: text, message: text }),
   }, ['schemaVersion', 'runId', 'conversationId', 'status', 'revision', 'createdAt', 'updatedAt', 'eventCursor', 'lastEventSequence']),
   RunAgent: object({ runId: id, key: text, profile: text, status: ref('RunStatus'), pendingApprovals: array(ref('ApprovalView'), 32) },
     ['runId', 'key', 'profile', 'status', 'pendingApprovals']),

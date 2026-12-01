@@ -84,6 +84,11 @@ function message(session: DurableSession, event: Extract<RuntimeEvent, { type: '
   return commands;
 }
 
+function failureFact(session: DurableSession, event: Extract<RuntimeEvent, { type: 'run_stopped' }>) {
+  if (event.modelFailureCode) session.state.modelFailureCode = event.modelFailureCode;
+  return event.modelFailureCode ? { modelFailureCode: event.modelFailureCode } : {};
+}
+
 function finish(session: DurableSession, event: Extract<RuntimeEvent, { type: 'run_stopped' }>): JournalCommand[] {
   const commands: JournalCommand[] = [];
   if (session.state.modelPending && session.state.modelCallId !== undefined) {
@@ -101,7 +106,7 @@ function finish(session: DurableSession, event: Extract<RuntimeEvent, { type: 'r
   const type = event.status.startsWith('waiting_') ? (event.status === 'waiting_for_input' ? 'run.input_required' : 'approval.required')
     : `run.${event.status}` as 'run.completed' | 'run.partial' | 'run.failed' | 'run.cancelled';
   const last = [...session.checkpoint.history].reverse().find(message => message.role === 'assistant');
-  const payload = { reason: event.reason,
+  const payload = { reason: event.reason, ...failureFact(session, event),
     ...(last === undefined ? {} : { messageId: last.id }) };
   commands.push({ kind: 'run_transition', input: { to: event.status, expectedRevision: session.checkpoint.run.revision,
     at: session.deps.clock.now(), events: event.status === 'waiting_for_approval' ? approvalEvents(session) : [session.event(type, payload)] } });

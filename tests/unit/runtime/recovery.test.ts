@@ -47,6 +47,15 @@ test('reaching a limit ends with an explanation and a way to continue instead of
 
 const unreachable: ModelResult = { ok: false, error: { code: 'transport', message: 'Model provider unreachable', retryable: true }, usage: USAGE };
 
+test('expired model credentials stop without retry and retain a safe failure code', async () => {
+  const failed: ModelResult = { ok: false, error: { code: 'authentication_required', message: 'private provider detail', retryable: false }, usage: USAGE };
+  const h = harness([failed], new StubMcp(() => assert.fail('no dispatch')));
+  const result = await run(h);
+  assert.equal(result.modelCalls, 1);
+  const event = h.events.find(item => item.type === 'run_stopped');
+  assert.deepEqual(event, { type: 'run_stopped', status: 'failed', reason: 'model_failure', modelFailureCode: 'authentication_required' });
+});
+
 test('a transient provider failure (network, overload) waits and retries, then the run continues', async () => {
   const mcp = new StubMcp(() => success({}));
   const h = harness([unreachable, unreachable, finalText('Back online')], mcp, { deps: { retryDelaysMs: [1, 1, 1] } });

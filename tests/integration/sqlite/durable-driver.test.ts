@@ -19,6 +19,9 @@ import { ScriptedModel } from '../../support/agent/scripted-model.js';
 import { acceptAll, callsOf, finalText, StubMcp, success } from '../../unit/runtime/harness.js';
 import { clock, ids } from '../postgres/durable-fixtures.js';
 import { owner } from '../postgres/fixtures.js';
+import { eventPayload } from '../../../src/application/events/payload.js';
+import type { ReplayItem } from '../../../src/contracts/events/replay.js';
+import { runView } from '../../../src/application/api/projection.js';
 
 const conversationId = parseId('conversation', 'conv-e2e');
 const runId = parseId('run', 'run-e2e');
@@ -94,4 +97,33 @@ test('durable worker pauses for approval and runs the approved call exactly once
     await pool.end();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('provider authentication failure survives worker execution and SQLite reopen for public replay', async () => {
+  const dir = await mkdtemp(path.join(process.cwd(), 'sqlite-provider-'));
+  const engine = path.join(dir, 'engine.db');
+  const pool = new SqlitePool({ engine });
+  try {
+    await setup(pool);
+    const failed: ModelResult = { ok: false, error: { code: 'authentication_required', message: 'private secret fixture', retryable: false },
+      usage: { source: 'unavailable', inputTokens: null, outputTokens: null, totalTokens: null } };
+    const worker = driver(pool, [failed]);
+    const result = await worker.runner.runOnce('provider-worker');
+    assert.ok(result.kind === 'settled' && result.status === 'failed');
+    await pool.end();
+    const reopened = new SqlitePool({ engine });
+    try {
+      const rows = await reopened.query(`SELECT payload FROM viper_engine.run_events WHERE run_id = ? AND type = 'run.failed'`, [runId]);
+      const row = rows.rows[0] as { payload: string } | undefined;
+      const payload = JSON.parse(String(row?.payload));
+      assert.equal(payload.modelFailureCode, 'authentication_required');
+      const publicEvent = eventPayload({ event: { type: 'run.failed', payload } } as unknown as ReplayItem);
+      assert.deepEqual(publicEvent.reason, { code: 'AUTHENTICATION_REQUIRED', message: 'Model provider request failed' });
+      assert.doesNotMatch(JSON.stringify(publicEvent), /private secret fixture/);
+      const checkpoint = await new SqliteCheckpointReader(reopened).load(owner, runId);
+      assert.ok(checkpoint.ok);
+      const snapshot = runView(owner, checkpoint.value, { issue: () => 'cursor', read: () => '0' });
+      assert.deepEqual(snapshot.reason, publicEvent.reason);
+    } finally { await reopened.end(); }
+  } finally { await pool.end(); await rm(dir, { recursive: true, force: true }); }
 });

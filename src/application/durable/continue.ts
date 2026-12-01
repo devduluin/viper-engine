@@ -9,7 +9,8 @@ import { pendingFor, materializeAmendments, batchReports } from './recovery.js';
 
 export async function stop(session: DurableSession, result: RunStop) {
   if (session.context === undefined) throw new Error('No runtime context');
-  await session.context.emit({ type: 'run_stopped', status: result.status, reason: result.reason });
+  await session.context.emit({ type: 'run_stopped', status: result.status, reason: result.reason,
+    ...(result.modelFailure ? { modelFailureCode: result.modelFailure.code } : {}) });
   return snapshotLoopResult(session.context, result);
 }
 

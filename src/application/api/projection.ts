@@ -8,6 +8,7 @@ import type { ApiCursorPort } from '../../contracts/api/control.js';
 import { publicContent } from './public-content.js';
 import { questionText } from './question.js';
 import { parseContextCheckpoint } from '../../contracts/context/parse-checkpoint.js';
+import { publicModelFailure } from '../events/model-failure.js';
 
 export function accepted(run: RunRecord): JsonObject {
   return { schemaVersion: 1, runId: run.id, conversationId: run.conversationId, status: run.status, revision: run.revision,
@@ -43,7 +44,13 @@ export function runView(scope: TrustedScope, cp: RunCheckpoint, cursors: ApiCurs
     pendingApprovals: cp.approvals.filter(approval => ['pending', 'accepted'].includes(approval.status)).map(approvalView),
     ...(run.cancelRequestedAt === undefined ? {} : { cancelRequestedAt: run.cancelRequestedAt }),
     ...(question === undefined ? {} : { inputQuestion: question }), ...(final === undefined ? {} : { finalMessage: final }),
-    ...(cp.usage === undefined ? {} : { usage: parseJsonObject(cp.usage) }), ...contextReport(cp) };
+    ...(cp.usage === undefined ? {} : { usage: parseJsonObject(cp.usage) }), ...contextReport(cp), ...failureReport(cp) };
+}
+
+function failureReport(cp: RunCheckpoint): JsonObject {
+  if (cp.run.status !== 'failed') return {};
+  const reason = publicModelFailure(cp.execution?.state['modelFailureCode']);
+  return reason === undefined ? {} : { reason };
 }
 
 function contextReport(cp: RunCheckpoint): JsonObject {

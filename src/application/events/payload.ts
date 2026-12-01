@@ -3,6 +3,7 @@ import type { JsonObject } from '../../contracts/messages/json.js';
 import type { RunEventType } from '../../contracts/state/events.js';
 import { publicMessage, approvalView } from '../api/projection.js';
 import { questionText } from '../api/question.js';
+import { publicModelFailure } from './model-failure.js';
 
 function positive(value: unknown): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new Error('Missing immutable event fact');
@@ -30,6 +31,8 @@ function approval(item: ReplayItem): JsonObject {
 }
 function terminalReason(item: ReplayItem): JsonObject {
   const reason = item.event.payload['reason'];
+  if (reason === 'model_failure') return publicModelFailure(item.event.payload['modelFailureCode']) ??
+    { code: 'MODEL_FAILURE', message: 'Model provider request failed' };
   if (reason === 'unknown_outcome') return { code: 'OUTCOME_UNKNOWN', message: 'Execution retains an unknown remote effect' };
   if (typeof reason === 'string' && /^(deadline_exceeded|.*_limit)$/.test(reason)) return {
     code: 'BUDGET_EXCEEDED', message: 'Execution reached its configured limit', limit: reason };

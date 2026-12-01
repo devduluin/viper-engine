@@ -32,7 +32,8 @@ export async function driveAgentLoop(context: StepContext): Promise<RunLoopResul
   for (;;) {
     const stop = await guardedStep(context);
     if (stop !== undefined) {
-      await context.emit({ type: 'run_stopped', status: stop.status, reason: stop.reason });
+      await context.emit({ type: 'run_stopped', status: stop.status, reason: stop.reason,
+        ...(stop.modelFailure ? { modelFailureCode: stop.modelFailure.code } : {}) });
       return snapshotLoopResult(context, stop);
     }
   }
