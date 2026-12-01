@@ -22,6 +22,7 @@ export const REQUEST_SCHEMAS = {
   CancelRun: object({}),
   DeleteConversation: object({}),
   TitleConversation: object({ title: { type: 'string', minLength: 1, maxLength: 200, pattern: '\\S' } }, []),
+  ForkConversation: object({ untilMessageId: id, title: { type: 'string', minLength: 1, maxLength: 200, pattern: '\\S' } }, ['untilMessageId']),
   McpToolRef: object({ connectionId: id, serverId: id, name: text,
     definitionVersion: { type: 'string', minLength: 1, maxLength: 256 },
   }),

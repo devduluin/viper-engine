@@ -72,3 +72,19 @@ test('messages, revision and events share the outer transaction and reject a sta
     assert.ok(committed.ok && committed.value[0]?.eventId === input.events[0]?.eventId);
   } finally { await pool.end(); }
 });
+
+test('imported history (branching) may hold assistant/tool messages without a run; plain appends still may not; pairing still applies', async () => {
+  const pool = new SqlitePool({ engine: ':memory:' });
+  try {
+    const store = await setup(pool);
+    const copied = [user('c-user'), ask('c-call', 'call-c'), answer('c-tool', 'call-c'), parseMessage({ id: 'c-final', role: 'assistant', content: [{ type: 'text', text: 'done' }] })];
+    assert.equal(code(await store.append(owner, conversation, { expectedRevision: 1, at: AT, messages: copied })), 'invalid_transition');
+    const orphan = [answer('c-orphan', 'call-x')];
+    assert.equal(code(await store.append(owner, conversation, { expectedRevision: 1, at: AT, messages: orphan, imported: true })), 'invalid_transition');
+    assert.deepEqual(await store.append(owner, conversation, { expectedRevision: 1, at: AT, messages: copied, imported: true }),
+      { ok: true, value: { revision: 2, positions: [1, 2, 3, 4] } });
+    const read = await store.read(owner, conversation, 0, 10);
+    assert.ok(read.ok);
+    assert.deepEqual(read.value.messages.map(row => row.message.id), ['c-user', 'c-call', 'c-tool', 'c-final']);
+  } finally { await pool.end(); }
+});

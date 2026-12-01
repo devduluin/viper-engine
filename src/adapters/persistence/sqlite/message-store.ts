@@ -68,7 +68,7 @@ export class SqliteMessageStore implements MessageStore {
   async append(scope: TrustedScope, id: ConversationId, input: MessageAppend): Promise<StateResult<Appended>> {
     if (input.messages.length === 0) throw new Error('Nothing to append');
     const validated = { ...input, messages: input.messages.map(parseMessage) };
-    if (validated.runId === undefined && validated.messages.some(message => message.role !== 'user')) {
+    if (validated.runId === undefined && validated.imported !== true && validated.messages.some(message => message.role !== 'user')) {
       return stateConflict({ code: 'invalid_transition', message: 'Assistant/tool messages require a run' });
     }
     return withTransaction(this.pool, async tx => {

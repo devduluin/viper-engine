@@ -25,6 +25,8 @@ export const RESPONSE_SCHEMAS = {
   }, ['schemaVersion', 'conversationId', 'revision', 'createdAt', 'updatedAt', 'messageCount']),
   ConversationPage: object({ ...version, items: array(ref('ConversationSummary')), nextCursor: cursor }, ['schemaVersion', 'items']),
   ClientToolAccepted: object({ ...version, accepted: { type: 'boolean' } }),
+  ConversationForked: object({ ...version, conversationId: id, revision, forkedFrom: id, untilMessageId: id, copied: sequence,
+    title: { type: 'string', minLength: 1, maxLength: 200 } }, ['schemaVersion', 'conversationId', 'revision', 'forkedFrom', 'untilMessageId', 'copied']),
   ConversationTitle: object({ ...version, conversationId: id, revision, title: { type: 'string', minLength: 1, maxLength: 200 } }),
   ConversationDeleted: object({ ...version, conversationId: id, deletedAt: instant }),
   RunAccepted: object({ ...version, runId: id, conversationId: id, status: ref('RunStatus'),

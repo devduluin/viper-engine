@@ -61,12 +61,12 @@ test('exported OpenAPI payloads validate the same fixtures as the standalone JSO
   }
 });
 
-test('twenty-two operations inherit auth, use exact contracts and expose no desktop/legacy routes', () => {
+test('twenty-three operations inherit auth, use exact contracts and expose no desktop/legacy routes', () => {
   const paths = OPENAPI_DOCUMENT.paths;
   const operations = Object.values(paths).flatMap(path => Object.values(path));
-  assert.equal(Object.keys(paths).length, 19);
-  assert.equal(operations.length, 22);
-  assert.equal(new Set(operations.map(operation => operation.operationId)).size, 22);
+  assert.equal(Object.keys(paths).length, 20);
+  assert.equal(operations.length, 23);
+  assert.equal(new Set(operations.map(operation => operation.operationId)).size, 23);
   assert.deepEqual(OPENAPI_DOCUMENT.security, [{ bearerAuth: [] }]);
   for (const [path, item] of Object.entries(paths)) {
     assert.ok(path.startsWith('/api/v1/'));

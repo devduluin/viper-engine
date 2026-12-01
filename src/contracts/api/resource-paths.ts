@@ -20,6 +20,11 @@ export const RESOURCE_PATHS = {
       parameters: [pathId('conversationId')], requestBody: jsonBody('TitleConversation'),
     },
   },
+  '/api/v1/conversations/{conversationId}/fork': {
+    post: { ...operation('forkConversation', 'Branch: copy the history up to a final answer into a new conversation; the source is unchanged', 'ConversationForked', 201),
+      parameters: [pathId('conversationId')], requestBody: jsonBody('ForkConversation'),
+    },
+  },
   '/api/v1/conversations/{conversationId}/delete': {
     post: { ...operation('deleteConversation', 'Delete from history (soft); runs and audit records are kept', 'ConversationDeleted'),
       parameters: [pathId('conversationId')], requestBody: jsonBody('DeleteConversation'),

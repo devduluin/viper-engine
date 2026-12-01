@@ -57,7 +57,7 @@ export class PostgresMessageStore implements MessageStore {
   async append(scope: TrustedScope, id: ConversationId, input: MessageAppend): Promise<StateResult<Appended>> {
     if (input.messages.length === 0) throw new Error('Nothing to append');
     input = Object.freeze({ ...input, messages: Object.freeze(input.messages.map(parseMessage)) });
-    if (input.runId === undefined && input.messages.some(message => message.role !== 'user')) {
+    if (input.runId === undefined && input.imported !== true && input.messages.some(message => message.role !== 'user')) {
       return stateConflict<Appended>({ code: 'invalid_transition', message: 'Assistant/tool messages require a run' });
     }
     return withTransaction(this.pool, async tx => {

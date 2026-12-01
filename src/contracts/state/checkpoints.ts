@@ -21,6 +21,11 @@ export interface MessageAppend {
   readonly at: number;
   /** Required for messages produced by a run; a terminal run accepts no more messages. */
   readonly runId?: RunId;
+  /**
+   * History copied from a conversation of the same owner (branching): assistant/tool messages without a run.
+   * Tool-call pairing is still validated; only the API fork operation sets it.
+   */
+  readonly imported?: true;
   /** User, assistant and tool messages only: system instructions are never persisted history. */
   readonly messages: readonly Message[];
   /** Run events committed with the messages (requires `runId`). */

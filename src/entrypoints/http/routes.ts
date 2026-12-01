@@ -10,6 +10,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
   { operation: 'listConversations', method: 'GET', url: '/api/v1/conversations', response: 'ConversationPage', status: 200, paged: true },
   { operation: 'getConversation', method: 'GET', url: '/api/v1/conversations/:conversationId', resource: 'conversationId', response: 'ConversationSnapshot', status: 200, paged: true },
   { operation: 'titleConversation', method: 'POST', url: '/api/v1/conversations/:conversationId/title', resource: 'conversationId', body: 'TitleConversation', response: 'ConversationTitle', status: 200 },
+  { operation: 'forkConversation', method: 'POST', url: '/api/v1/conversations/:conversationId/fork', resource: 'conversationId', body: 'ForkConversation', response: 'ConversationForked', status: 201 },
   { operation: 'deleteConversation', method: 'POST', url: '/api/v1/conversations/:conversationId/delete', resource: 'conversationId', body: 'DeleteConversation', response: 'ConversationDeleted', status: 200 },
   { operation: 'startRun', method: 'POST', url: '/api/v1/conversations/:conversationId/runs', resource: 'conversationId', body: 'StartRun', response: 'RunAccepted', status: 202 },
   { operation: 'getRun', method: 'GET', url: '/api/v1/runs/:runId', resource: 'runId', response: 'RunSnapshot', status: 200 },
