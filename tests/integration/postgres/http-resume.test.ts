@@ -103,3 +103,28 @@ test('multiple approvals stay paused until the final decision and stale decision
     await next.driver.runOnce('http-multiple-execute'); assert.equal(next.mcp.calls.length, 2);
   } finally { await app.close(); await db.drop(); }
 });
+
+test('HTTP structured question (viper_ask_user): request readable from the conversation, answers validated, run resumes after restart', async () => {
+  const db = await createDatabase(); const app = http(db.pool); let restarted: ReturnType<typeof http> | undefined;
+  try {
+    const conversation = await newConversation(app);
+    const started = await start(app, conversation); const id = field(started, 'runId');
+    const ask = { question: 'Server mana?', options: [{ id: 'staging', label: 'Staging', recommended: true }, { id: 'prod', label: 'Produksi' }] };
+    const paused = await driver(db.pool, [callsOf(['ask-1', 'viper_ask_user', ask])]);
+    await paused.driver.runOnce('http-ask-pause');
+    const snapshot = await request(app, 'GET', `/api/v1/runs/${id}`, undefined, { status: 200, schema: 'RunSnapshot' });
+    assert.equal(snapshot['status'], 'waiting_for_input');
+    assert.match(String(snapshot['inputQuestion']), /Server mana\?[\s\S]*1\. Staging \(rekomendasi\)/);
+    const history = await request(app, 'GET', `/api/v1/conversations/${conversation}`, undefined, { status: 200 });
+    assert.match(JSON.stringify(history), /"kind":"viper_ask_user_v1"/, 'the UI reads the structured request from the conversation');
+    const answer = (selected: string[], inputId: string) => ({ inputId, expectedRevision: snapshot['revision'], input: { content: [
+      { type: 'text', text: selected.join(', ') }, { type: 'json', data: { kind: 'ask_user_answer', selected } }] } });
+    assert.equal(errorCode(await request(app, 'POST', `/api/v1/runs/${id}/inputs`, answer(['dev'], 'bad-answer'), { status: 400 })), 'INVALID_REQUEST');
+    await app.close(); restarted = http(db.pool);
+    await request(restarted, 'POST', `/api/v1/runs/${id}/inputs`, answer(['staging'], 'good-answer'), { status: 202, schema: 'RunAccepted' });
+    const next = await driver(db.pool, [finalText('Audit staging dimulai.')]);
+    assert.equal((await next.driver.runOnce('http-ask-complete')).kind, 'settled');
+    const final = await request(restarted, 'GET', `/api/v1/runs/${id}`, undefined, { status: 200, schema: 'RunSnapshot' });
+    assert.equal(final['status'], 'completed');
+  } finally { await app.close(); await restarted?.close(); await db.drop(); }
+});

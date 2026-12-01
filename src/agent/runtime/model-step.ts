@@ -15,12 +15,14 @@ import { isMemoryTool } from './memory-definitions.js';
 import { isAgentTool } from './agent-definitions.js';
 import { outputAllowance } from './recovery.js';
 import { coerceArguments } from '../execution/coerce-arguments.js';
+import { askDecision } from './ask-user-step.js';
 
 export type ModelStep =
   | { readonly kind: 'agents'; readonly assistant: AssistantMessage; readonly calls: readonly import('../../contracts/messages/message.js').ToolCall[] }
   | { readonly kind: 'memory'; readonly assistant: AssistantMessage; readonly calls: readonly import('../../contracts/messages/message.js').ToolCall[] }
   | { readonly kind: 'client'; readonly assistant: AssistantMessage; readonly calls: readonly import('../../contracts/messages/message.js').ToolCall[] }
   | { readonly kind: 'discovery'; readonly assistant: AssistantMessage; readonly call: import('../../contracts/messages/message.js').ToolCall }
+  | { readonly kind: 'ask_rejected'; readonly assistant: AssistantMessage; readonly call: import('../../contracts/messages/message.js').ToolCall; readonly reason: string }
   | { readonly kind: 'decision'; readonly decision: ModelDecision; readonly assistant: AssistantMessage }
   | { readonly kind: 'failure'; readonly failure: ModelFailure }
   | { readonly kind: 'invalid' }
@@ -38,7 +40,8 @@ function assistantMessage(context: StepContext, decision: ModelDecision): Assist
     const known = knownCallIds(withDiscoveryExchanges(context.state.history, context.discovery.exchanges));
     if (decision.calls.some(call => known.has(call.id))) return undefined;
   }
-  const content = decision.kind === 'needs_input' ? [{ type: 'text', text: decision.question }] : decision.content;
+  const content = decision.kind !== 'needs_input' ? decision.content
+    : [{ type: 'text', text: decision.question }, ...(decision.request === undefined ? [] : [{ type: 'json', data: decision.request }])];
   const message = parseMessage({
     id: context.deps.ids.next('message'), role: 'assistant', content,
     ...(decision.kind === 'tool_calls' ? { toolCalls: decision.calls } : {}),
@@ -80,8 +83,11 @@ export async function requestDecision(context: StepContext): Promise<ModelStep> 
 function normalizeDecision(context: StepContext, value: unknown): ModelStep {
   let decision: ModelDecision;
   try { decision = searchAlone(context, withRepairedArguments(context, parseModelDecision(value))); } catch { return { kind: 'invalid' }; }
+  const ask = askDecision(context, decision);
+  decision = ask.decision;
   const assistant = assistantMessage(context, decision);
   if (assistant === undefined) return { kind: 'invalid' };
+  if (ask.kind === 'rejected') return { kind: 'ask_rejected', assistant, call: ask.call, reason: ask.reason };
   const special = specialStep(context, decision, assistant);
   if (special !== undefined) return special;
   if (decision.kind === 'tool_calls') context.budget.propose(decision.calls, context.index);

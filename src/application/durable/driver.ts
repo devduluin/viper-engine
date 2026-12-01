@@ -103,6 +103,7 @@ export class DurableRunDriver {
       beforeToolInvoke: (tool, call) => { guard.assert(); return this.deps.beforeToolInvoke?.(tool, call); },
       ...(this.deps.steeringInputs === undefined ? {} : { steering: { take: () => takeSteering(session) } }),
       ...(wiring.agents === undefined ? {} : { agents: wiring.agents }),
+      ...(wiring.child === true ? { askUser: false } : {}),
       onEvent: event => persistEvent(session, event) });
     return session;
   }
@@ -131,7 +132,7 @@ function deliveryState(checkpoint: import('../../contracts/state/checkpoints.js'
 function loopDependencies(deps: DurableDriverDependencies, isolated: boolean) {
   if (!isolated) return deps;
   const { clientTools: _client, userMemory: _memory, contextEvidence: _evidence, agents: _agents, ...textOnly } = deps;
-  return textOnly;
+  return { ...textOnly, askUser: false }; // isolated runs (e.g. titles) never stop to ask
 }
 
 /**

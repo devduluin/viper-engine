@@ -112,12 +112,14 @@ export async function runLineage(options: SubAgentOptions, scope: TrustedScope, 
 /** Per delivery: shape a child's plan by its profile and offer sub-agent tools while the depth allows it. */
 export async function subAgentWiring<T extends { readonly tools: readonly RuntimeTool[]; readonly instructions?: readonly Message[] }>(
   options: SubAgentOptions | undefined, context: { readonly scope: TrustedScope; readonly runId: RunId; readonly ids: IdGenerator;
-    readonly now: () => number; readonly cancelled: boolean }, plan: T): Promise<{ readonly plan: T; readonly agents?: AgentPort }> {
+    readonly now: () => number; readonly cancelled: boolean }, plan: T): Promise<{ readonly plan: T; readonly agents?: AgentPort; readonly child?: boolean }> {
   if (options === undefined || context.cancelled) return { plan };
   const resolved: ResolvedOptions = { ...options, profiles: typeof options.profiles === 'function' ? options.profiles() : options.profiles };
   const run = await runLineage(options, context.scope, context.runId);
   if (run === undefined) return { plan };
   const shaped = run.depth > 0 ? applyAgentProfile(plan, resolved.profiles.find(profile => profile.name === run.profile), context.ids) : plan;
-  if (run.delegationDisabled === true || run.depth >= (options.maxDepth ?? 1)) return { plan: shaped };
-  return { plan: shaped, agents: createAgentPort({ options: resolved, scope: context.scope, run, ids: context.ids, now: context.now }) };
+  // A sub-agent never asks the user: nobody would answer and the parent would wait forever (it reports a needed decision instead).
+  const child = run.depth > 0;
+  if (run.delegationDisabled === true || run.depth >= (options.maxDepth ?? 1)) return { plan: shaped, child };
+  return { plan: shaped, child, agents: createAgentPort({ options: resolved, scope: context.scope, run, ids: context.ids, now: context.now }) };
 }

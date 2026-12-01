@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { ASK_USER } from '../../../src/agent/runtime/ask-user.js';
 import { test } from 'node:test';
 import { createDatabase } from './database.js';
 import { setupRun, driver, clock } from './durable-fixtures.js';
@@ -31,7 +32,7 @@ test('discovery checkpoint survives restart/config changes and real approval sti
       configure: changedConfig, policy: { decide: () => 'requires_approval' },
     });
     const paused = await second.driver.runOnce('second'); assert.ok(paused.kind === 'settled' && paused.status === 'waiting_for_approval');
-    assert.deepEqual(second.model.requests[0]?.tools.map(tool => tool.name), [TOOL_SEARCH_NAME, 'workin__lookup']);
+    assert.deepEqual(second.model.requests[0]?.tools.map(tool => tool.name), [TOOL_SEARCH_NAME, 'workin__lookup', ASK_USER]);
     assert.ok(second.model.requests[0]?.messages.some(message => message.role === 'tool' && message.toolCallId === 'search-1'));
     assert.equal(second.mcp.calls.length, 0);
     const loaded = await reader.load(owner, seeded.runId); assert.ok(loaded.ok); const approval = loaded.value.approvals[0]; assert.ok(approval);

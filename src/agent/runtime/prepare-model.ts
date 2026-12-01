@@ -5,6 +5,7 @@ import { clientToolDefinitions } from './client-tools.js';
 import type { ModelCallId, StepId } from '../../contracts/identity/ids.js';
 import { MEMORY_TOOLS } from './memory-definitions.js';
 import { agentToolDefinitions } from './agent-definitions.js';
+import { ASK_USER_TOOL } from './ask-user.js';
 import { outputAllowance, recoveryInstructions } from './recovery.js';
 
 export async function prepareModelContext(context: StepContext, stepId: StepId, modelCallId: ModelCallId) {
@@ -15,7 +16,7 @@ export async function prepareModelContext(context: StepContext, stepId: StepId, 
   const source = { scope: input.scope, conversationId: input.conversationId, runId: input.runId, stepId, modelCallId,
     model: input.model, maxOutputTokens: outputAllowance(context),
     tools: [...context.index.modelTools, ...await clientToolDefinitions(context), ...(deps.userMemory === undefined ? [] : MEMORY_TOOLS),
-      ...(deps.agents === undefined ? [] : agentToolDefinitions(deps.agents.profiles))],
+      ...(deps.agents === undefined ? [] : agentToolDefinitions(deps.agents.profiles)), ...(deps.askUser === false ? [] : [ASK_USER_TOOL])],
     history: { ...input.history, messages: state.history }, instructions: [...(input.instructions ?? []), ...recoveryInstructions(context)], evidence,
     discoveryExchanges: context.discovery.exchanges, deadlineAt: context.control.deadlineAt };
   if (input.context === undefined) return assembleContext(source, deps.model.capabilities, deps.clock.now());

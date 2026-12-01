@@ -1,4 +1,5 @@
 import type { Message } from '../../contracts/messages/message.js';
+import { rejectAsk } from './ask-user-step.js';
 import type { ModelDecision } from '../../contracts/models/decision.js';
 import { executeCalls } from '../execution/execute-calls.js';
 import type { StepContext } from './model-step.js';
@@ -156,8 +157,8 @@ export async function handleRuntimeDecision(context: StepContext, decision: Mode
 }
 
 type Step = Awaited<ReturnType<typeof requestDecision>>;
-type AuxiliaryStep = Extract<Step, { kind: 'agents' | 'memory' | 'discovery' | 'client' }>;
-const AUXILIARY: ReadonlySet<Step['kind']> = new Set(['agents', 'memory', 'discovery', 'client']);
+type AuxiliaryStep = Extract<Step, { kind: 'agents' | 'memory' | 'discovery' | 'client' | 'ask_rejected' }>;
+const AUXILIARY: ReadonlySet<Step['kind']> = new Set(['agents', 'memory', 'discovery', 'client', 'ask_rejected']);
 const isAuxiliary = (step: Step): step is AuxiliaryStep => AUXILIARY.has(step.kind);
 
 /** Steps answered outside MCP dispatch; only a sub-agent wait can stop the run (it parks). */
@@ -165,6 +166,7 @@ async function auxiliaryStep(context: StepContext, step: AuxiliaryStep): Promise
   if (step.kind === 'agents') return runAgentTools(context, step.assistant, step.calls);
   if (step.kind === 'memory') await runMemoryTools(context, step.assistant, step.calls);
   else if (step.kind === 'discovery') await discoverTools(context, step.assistant, step.call);
+  else if (step.kind === 'ask_rejected') await rejectAsk(context, step.assistant, step.call, step.reason);
   else await runClientTools(context, step.assistant, step.calls);
   return undefined;
 }

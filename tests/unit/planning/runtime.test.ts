@@ -31,8 +31,8 @@ test('even an adversarial checklist cannot grant tool permission or mark an unkn
 test('plan consumes the ordinary context budget and cannot bypass a full required input', async () => {
   const h = harness([finalText('unused')], new StubMcp(() => assert.fail('No dispatch')), { input: {
     context: { maxInputBytes: 1000, windowTokens: 10000, framingReserveTokens: 100, maxSummaryBytes: 1024, recentTurns: 1 },
-  } });
-  const baseline = harness([finalText('unused')], new StubMcp(() => success({})), { input: { context: h.input.context! } });
+  }, deps: { askUser: false } }); // a deliberately tiny window: only the plan evidence may push it over
+  const baseline = harness([finalText('unused')], new StubMcp(() => success({})), { input: { context: h.input.context! }, deps: { askUser: false } });
   assert.equal((await runAgentLoop(baseline.input, baseline.deps)).status, 'completed');
   const result = await runAgentLoop(h.input, { ...h.deps, contextEvidence: createPlanEvidence(h.input, checklist()) }); assert.equal(result.status, 'failed');
   assert.equal(h.model.requests.length, 0); assert.equal(result.reason, 'context_input_limit');

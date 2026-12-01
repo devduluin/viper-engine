@@ -102,6 +102,8 @@ export interface RunLoopDependencies {
   readonly retryDelaysMs?: readonly number[];
   /** Tools executed by the user's client (e.g. reading the open web page); absent = none offered. */
   readonly clientTools?: ClientToolPort;
+  /** Offer viper_ask_user (default true). Hosts turn it off for runs that must not stop for the user (e.g. sub-agents). */
+  readonly askUser?: boolean;
   readonly model: ModelGateway;
   readonly mcp: McpGateway;
   readonly clock: Clock;

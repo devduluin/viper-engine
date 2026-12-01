@@ -16,12 +16,17 @@ import { clock } from './postgres/durable-fixtures.js';
 class TeamModel implements ModelGateway {
   readonly capabilities = SCRIPTED_CAPABILITIES;
   readonly seen: string[] = [];
+  /** Whether each request offered viper_ask_user, by role: sub-agents must never be able to stop for the user. */
+  readonly askOffered: { child: boolean[]; parent: boolean[] } = { child: [], parent: [] };
   async generate(request: ModelRequest) {
     const text = JSON.stringify(request);
+    const offered = request.tools.some(tool => tool.name === 'viper_ask_user');
     if (text.includes('You are a sub-agent')) {
+      this.askOffered.child.push(offered);
       this.seen.push('child');
       return finalText(text.includes('count the files') ? 'report: 7 files' : 'report: tests pass');
     }
+    this.askOffered.parent.push(offered);
     const reports = (text.match(/report: (7 files|tests pass)/g) ?? []).length;
     if (reports >= 2) { this.seen.push('parent-final'); return finalText('Summary: 7 files, tests pass'); }
     if (text.includes('viper_agent_reports_v1')) throw new Error('parent asked the model before all reports arrived');
@@ -76,6 +81,8 @@ export async function teamCase(pool: SqlPool, concurrency = 4) {
       assert.equal(status, 'completed', `parent ended ${status}; model saw ${model.seen.join(',')}`);
       assert.deepEqual(model.seen.filter(step => step !== 'child'), ['parent-spawn', 'parent-final']);
       assert.equal(model.seen.filter(step => step === 'child').length, 2);
+      assert.deepEqual(model.askOffered.child, [false, false], 'sub-agents are never offered viper_ask_user');
+      assert.ok(model.askOffered.parent.every(Boolean), 'the parent run is');
       const history = JSON.stringify((await json(host.address, `/api/v1/conversations/${conversation}`))['messages']);
       assert.match(history, /Summary: 7 files, tests pass/);
       assert.match(history, /\\"model\\":\\"fixture\\"|"model":"fixture"/, 'reports carry the sub-agent model for cost display');

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { ASK_USER } from '../../../src/agent/runtime/ask-user.js';
 import { test } from 'node:test';
 import { harness, run, callsOf, finalText, runtimeTool, StubMcp, success } from '../runtime/harness.js';
 import { TOOL_SEARCH_NAME } from '../../../src/contracts/discovery/state.js';
@@ -11,8 +12,8 @@ test('search loads selected schemas without MCP dispatch or canonical history po
   const result = await run(h);
   assert.equal(result.status, 'completed'); assert.equal(result.modelCalls, 3);
   assert.equal(mcp.calls.length, 1); assert.equal(result.budget.toolCalls, 1);
-  assert.deepEqual(h.model.requests[0]?.tools.map(tool => tool.name), [TOOL_SEARCH_NAME]);
-  assert.deepEqual(h.model.requests[1]?.tools.map(tool => tool.name), [TOOL_SEARCH_NAME, 'margin__journal']);
+  assert.deepEqual(h.model.requests[0]?.tools.map(tool => tool.name), [TOOL_SEARCH_NAME, ASK_USER]);
+  assert.deepEqual(h.model.requests[1]?.tools.map(tool => tool.name), [TOOL_SEARCH_NAME, 'margin__journal', ASK_USER]);
   assert.ok(h.model.requests[1]?.messages.some(message => message.role === 'tool' && message.toolCallId === 'search-1'));
   assert.ok(!result.messages.some(message => message.role === 'tool' && message.toolCallId === 'search-1'));
   assert.ok(h.events.some(event => event.type === 'tools_discovered'));
@@ -23,7 +24,7 @@ test('a direct call to an authorized tool not yet loaded loads and runs it; unkn
   const result = await run(h);
   assert.deepEqual(mcp.calls.map(call => call.toolCallId), ['direct']);
   assert.equal(result.toolCalls[0]?.status, 'succeeded');
-  assert.deepEqual(h.model.requests[1]?.tools.map(tool => tool.name), [TOOL_SEARCH_NAME, 'save'], 'its schema is offered from the next step');
+  assert.deepEqual(h.model.requests[1]?.tools.map(tool => tool.name), [TOOL_SEARCH_NAME, 'save', ASK_USER], 'its schema is offered from the next step');
   const unknown = new StubMcp(() => success({}));
   const missing = harness([callsOf(['ghost', 'not_a_tool']), finalText('End')], unknown, { input: { toolDiscovery: { mode: 'on' } } });
   const refused = await run(missing);
@@ -50,7 +51,7 @@ test('pinned core tools are offered from the first step by alias or remote name,
     tools: [runtimeTool('os__os_info', 'os_info'), runtimeTool('os__os_file_read', 'os_file_read'), runtimeTool('save')],
     toolDiscovery: { mode: 'on', pinned: ['os_info', 'save'] } } });
   const result = await run(h);
-  assert.deepEqual(h.model.requests[0]?.tools.map(tool => tool.name), [TOOL_SEARCH_NAME, 'os__os_info', 'save']);
+  assert.deepEqual(h.model.requests[0]?.tools.map(tool => tool.name), [TOOL_SEARCH_NAME, 'os__os_info', 'save', ASK_USER]);
   assert.equal(result.toolCalls[0]?.status, 'succeeded');
 });
 test('control call IDs cannot be reused as business call IDs', async () => {

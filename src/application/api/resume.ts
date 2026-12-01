@@ -10,6 +10,7 @@ import type { ApiOptions } from './options.js';
 import { accepted, approvalView } from './projection.js';
 import { revision, text } from './input.js';
 import { authorizedUserMessage } from './user-input.js';
+import { answerProblem, askRequestOf } from '../../agent/runtime/ask-user.js';
 
 export async function submitInput(scope: TrustedScope, call: ApiCall, options: ApiOptions) {
   const runId = parseId('run', call.resourceId); const inputId = text(call.body, 'inputId');
@@ -26,6 +27,10 @@ export async function submitInput(scope: TrustedScope, call: ApiCall, options: A
     if (run.status !== 'waiting_for_input' || run.cancelRequestedAt !== undefined) throw new ApiFailure('INVALID_STATE');
     const conversation = requireState(await stores.control.lockConversation(scope, run.conversationId));
     const input = await authorizedUserMessage(scope, call.body, options);
+    // A structured question (viper_ask_user) only accepts an answer that fits it: offered ids, single/multi choice, free text.
+    const cp = requireState(await stores.checkpoints.load(scope, runId));
+    const request = askRequestOf([...cp.history].reverse().find(message => message.role === 'assistant'));
+    if (request !== undefined && answerProblem(request, input) !== undefined) throw new ApiFailure('INVALID_REQUEST');
     requireState(await stores.messages.append(scope, run.conversationId, { expectedRevision: conversation.revision,
       at: options.clock.now(), messages: [input] }));
     const resumed = requireState(await stores.runs.wake(scope, runId, { expectedRevision: run.revision, at: options.clock.now(), events: [] }));
