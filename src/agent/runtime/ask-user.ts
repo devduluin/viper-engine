@@ -40,7 +40,7 @@ export const ASK_USER_TOOL: ModelToolDefinition = Object.freeze({
       header: { type: 'string', maxLength: 24, description: 'Short chip label' },
       options: { type: 'array', minItems: 2, maxItems: 6, items: { type: 'object', additionalProperties: false, required: ['id', 'label'],
         properties: { id: { type: 'string', maxLength: 32 }, label: { type: 'string', maxLength: 60 },
-          description: { type: 'string', maxLength: 200 }, recommended: { type: 'boolean' } } } },
+          description: { type: 'string', maxLength: 200 }, recommended: { type: 'boolean', description: 'One; several only with multiSelect' } } } },
       multiSelect: { type: 'boolean' },
       allowFreeText: { type: 'boolean', description: 'Default true' },
       context: { type: 'string', maxLength: 500, description: 'Why you ask' },
@@ -67,7 +67,6 @@ function parseOptions(value: unknown): readonly AskOption[] | string {
   if (error !== undefined) return error;
   const valid = options as AskOption[];
   if (new Set(valid.map(option => option.id)).size !== valid.length) return 'option ids must be unique';
-  if (valid.filter(option => option.recommended).length > 1) return 'at most one option may be recommended';
   return valid;
 }
 
@@ -88,7 +87,21 @@ export function parseAskRequest(args: JsonObject): AskRequest | string {
   if (typeof options === 'string') return options;
   const allowFreeText = args['allowFreeText'] !== false;
   if (options.length === 0 && !allowFreeText) return 'without options the user must be allowed to type an answer';
-  return { question: String(args['question']).trim(), ...texts, options, multiSelect: args['multiSelect'] === true && options.length > 0, allowFreeText };
+  const multiSelect = args['multiSelect'] === true && options.length > 0;
+  return { question: String(args['question']).trim(), ...texts, options: multiSelect ? options : firstRecommendedOnly(options), multiSelect, allowFreeText };
+}
+
+/**
+ * Several recommended options suit a multi-select question (the recommended set). For a single choice only the first
+ * recommendation is kept instead of refusing the question: a cosmetic slip must not cost the model a retry.
+ */
+function firstRecommendedOnly(options: readonly AskOption[]): readonly AskOption[] {
+  const first = options.findIndex(option => option.recommended);
+  return options.map((option, index) => {
+    if (!option.recommended || index === first) return option;
+    const { recommended: _dropped, ...rest } = option;
+    return rest;
+  });
 }
 
 const isObject = (value: unknown): value is JsonObject => value !== null && typeof value === 'object' && !Array.isArray(value);

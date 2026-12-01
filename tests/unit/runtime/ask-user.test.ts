@@ -75,3 +75,14 @@ test('request and answer validation', () => {
   assert.equal(answerProblem(strict, reply(undefined, '1')), undefined, 'a plain typed reply is always accepted (text channels)');
   assert.match(String(answerProblem(strict, reply({ selected: [], freeText: 'lainnya' }))), /not allowed/);
 });
+
+test('several recommended options: kept for multi-select, only the first kept for a single choice (never refused)', () => {
+  const options = [{ id: 'temp', label: 'Temp', recommended: true }, { id: 'cache', label: 'Cache', recommended: true }, { id: 'downloads', label: 'Downloads' }];
+  const multi = parseAskRequest({ question: 'Bersihkan apa?', multiSelect: true, options });
+  assert.ok(typeof multi !== 'string');
+  assert.deepEqual(multi.options.filter(option => option.recommended).map(option => option.id), ['temp', 'cache']);
+  const single = parseAskRequest({ question: 'Bersihkan apa?', options });
+  assert.ok(typeof single !== 'string');
+  assert.deepEqual(single.options.filter(option => option.recommended).map(option => option.id), ['temp']);
+  assert.deepEqual(single.options[1], { id: 'cache', label: 'Cache' });
+});
