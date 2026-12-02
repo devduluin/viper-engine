@@ -2,70 +2,34 @@ import type { ContextBudget } from '../../contracts/context/budget.js';
 import type { MessageId } from '../../contracts/identity/ids.js';
 import type { AssistantMessage, Message, ToolCall, ToolResultMessage } from '../../contracts/messages/message.js';
 import type { ModelRequest } from '../../contracts/models/gateway.js';
+import { extractKeyFacts, rawContentText } from './key-facts.js';
 
 const encoder = new TextEncoder();
 const COMPACTED_ARGS = Object.freeze({ _compacted: true });
 const COMPACTED_TEXT_BLOCK = Object.freeze({ type: 'text' as const, text: '[Assistant text compacted]' });
-const MAX_KEY_LINES = 6;
-const MAX_FACT_LINE_CHARS = 140;
-const MAX_HEAD_CHARS = 240;
-const MAX_SCAN_HEAD_CHARS = 32_768;
-const MAX_SCAN_TAIL_CHARS = 16_384;
 const MAX_PROTECTED_SKILLS = 8;
 const MIN_SUMMARY_OMITTED_BYTES = 2000;
-const KEY_FACT_RE = /\.viper\/tmp\/|\b(?:FAILED|PARTIAL|REFUSED|ERROR|WARNING|STOP|DONE|OK|PASS|FAIL|exitCode)\b|\b\d{1,3}(?:\.\d{1,3}){3}\b|\b\d{3,}\b/i;
 
 function jsonBytes(value: unknown): number {
   return encoder.encode(JSON.stringify(value)).byteLength;
 }
 
-function jsonLines(data: unknown): string {
-  if (!data || typeof data !== 'object' || Array.isArray(data)) return JSON.stringify(data).slice(0, MAX_SCAN_HEAD_CHARS);
-  const lines: string[] = [];
-  for (const [key, value] of Object.entries(data as Record<string, unknown>)) {
-    if (value === undefined) continue;
-    const raw = typeof value === 'string' ? value : JSON.stringify(value);
-    const bounded = raw.length > 1000 ? `${raw.slice(0, 500)}\n${raw.slice(-500)}` : raw;
-    lines.push(`${key}: ${bounded}`);
-  }
-  return lines.join('\n');
+function withText(message: ToolResultMessage, text: string): ToolResultMessage {
+  return Object.freeze({ ...message, content: Object.freeze([Object.freeze({ type: 'text' as const, text })]) });
 }
 
-function rawContentText(message: ToolResultMessage): string {
-  return message.content
-    .map(block => (block.type === 'text' ? block.text : block.type === 'json' ? jsonLines(block.data) : `[${block.type}]`))
-    .join('\n');
-}
-
-function boundedScanWindow(raw: string): string {
-  if (raw.length <= MAX_SCAN_HEAD_CHARS + MAX_SCAN_TAIL_CHARS) return raw;
-  return `${raw.slice(0, MAX_SCAN_HEAD_CHARS)}\n${raw.slice(-MAX_SCAN_TAIL_CHARS)}`;
-}
-
-function extractKeyFacts(raw: string): string {
-  const lines = boundedScanWindow(raw).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  const picked: string[] = [];
-  const seen = new Set<string>();
-  for (const line of lines) {
-    if (!KEY_FACT_RE.test(line)) continue;
-    const clipped = line.length > MAX_FACT_LINE_CHARS ? `${line.slice(0, MAX_FACT_LINE_CHARS - 1)}…` : line;
-    if (seen.has(clipped)) continue;
-    seen.add(clipped);
-    picked.push(`- ${clipped}`);
-    if (picked.length >= MAX_KEY_LINES) break;
-  }
-  const head = raw.slice(0, 2000).replace(/\s+/g, ' ').trim().slice(0, MAX_HEAD_CHARS);
-  const parts = [...(picked.length ? ['Key facts:', ...picked] : []), ...(head ? [`Excerpt: ${head}`] : [])];
-  return parts.join('\n');
+/** Header-only form; viper-pro parses this exact prefix (`^\[Tool output compacted \((\d+) bytes omitted\)\]`). */
+function headerOnlyToolMessage(message: ToolResultMessage): ToolResultMessage {
+  return withText(message, `[Tool output compacted (${jsonBytes(message.content)} bytes omitted)]`);
 }
 
 function compactedToolMessage(message: ToolResultMessage): ToolResultMessage {
   const omitted = jsonBytes(message.content);
-  const header = `[Tool output compacted (${omitted} bytes omitted)]`;
+  const header = headerOnlyToolMessage(message);
   const summary = omitted > MIN_SUMMARY_OMITTED_BYTES ? extractKeyFacts(rawContentText(message)) : '';
-  const candidate = summary ? `${header}\n${summary}` : header;
-  const text = jsonBytes([{ type: 'text', text: candidate }]) < omitted ? candidate : header;
-  return Object.freeze({ ...message, content: Object.freeze([Object.freeze({ type: 'text' as const, text })]) });
+  if (!summary) return header;
+  const candidate = withText(message, `${(header.content[0] as { text: string }).text}\n${summary}`);
+  return jsonBytes(candidate.content) < omitted ? candidate : header;
 }
 
 function compactedCall(call: ToolCall): ToolCall {
@@ -92,33 +56,38 @@ function isSkillReadTool(name: string): boolean {
   return name === 'skill_read' || name.endsWith('__skill_read');
 }
 
-/** Keeps the latest reads of active skills intact during Stages 1-2 unless an extreme budget overflow hits Stage 3. */
-function protectedSkillIndices(messages: readonly Message[]): ReadonlySet<number> {
+/**
+ * The first MAX_PROTECTED_SKILLS skill_read results of the active turn stay intact during Stages 1-2. Membership is
+ * prefix-stable: a later skill_read never displaces an earlier one, so protection cannot shift between requests of the
+ * same turn and reorder Stage 1 (which would let earlier Stage 2/3 compactions re-expand and rewrite the provider cache).
+ * Later skill reads are compacted as ordinary tool outputs (newest last).
+ */
+function protectedSkillIndices(messages: readonly Message[], protectedIds: ReadonlySet<MessageId>): ReadonlySet<number> {
   const callNames = new Map<string, string>();
-  const skillMsgIndices: number[] = [];
-  for (let i = 0; i < messages.length; i++) {
+  const skills = new Set<number>();
+  for (let i = 0; i < messages.length && skills.size < MAX_PROTECTED_SKILLS; i++) {
     const message = messages[i]!;
     if (message.role === 'assistant') {
       for (const call of message.toolCalls ?? []) callNames.set(call.id, call.name);
-      continue;
-    }
-    if (message.role === 'tool' && isSkillReadTool(callNames.get(message.toolCallId) ?? '')) {
-      skillMsgIndices.push(i);
+    } else if (message.role === 'tool' && protectedIds.has(message.id) && isSkillReadTool(callNames.get(message.toolCallId) ?? '')) {
+      skills.add(i);
     }
   }
-  return new Set(skillMsgIndices.slice(-MAX_PROTECTED_SKILLS));
+  return skills;
 }
+
+const shrinks = (before: Message, after: Message) => jsonBytes(before.content) > jsonBytes(after.content);
 
 function compactableToolIndices(
   messages: readonly Message[],
   protectedIds: ReadonlySet<MessageId>,
-  skipIndices: ReadonlySet<number>,
+  include: (index: number) => boolean,
 ): readonly number[] {
   const indices: number[] = [];
   for (let i = 0; i < messages.length; i++) {
     const message = messages[i]!;
-    if (message.role !== 'tool' || message.outcome === 'unknown' || !protectedIds.has(message.id) || skipIndices.has(i)) continue;
-    if (jsonBytes(message.content) > jsonBytes(compactedToolMessage(message).content)) indices.push(i);
+    if (message.role !== 'tool' || message.outcome === 'unknown' || !protectedIds.has(message.id) || !include(i)) continue;
+    if (shrinks(message, compactedToolMessage(message))) indices.push(i);
   }
   return indices;
 }
@@ -143,51 +112,58 @@ function compactableAssistantIndices(messages: readonly Message[], protectedIds:
   return indices;
 }
 
-function applyCompaction(messages: readonly Message[], indices: readonly number[], count: number): readonly Message[] {
+type Compactor = (message: Message, index: number) => Message;
+
+function applyCompaction(messages: readonly Message[], indices: readonly number[], count: number, compact: Compactor): readonly Message[] {
   const targets = new Set(indices.slice(0, count));
-  return Object.freeze(messages.map((message, index) => (targets.has(index) ? compactMessage(message) : message)));
+  return Object.freeze(messages.map((message, index) => (targets.has(index) ? compact(message, index) : message)));
 }
 
-function binaryCompact(
-  request: ModelRequest,
-  indices: readonly number[],
-  budget: ContextBudget,
-  fits: (candidate: ModelRequest, budget: ContextBudget) => boolean,
-): { readonly request: ModelRequest; readonly fitted: boolean } {
+type Fits = (candidate: ModelRequest, budget: ContextBudget) => boolean;
+interface StageResult { readonly request: ModelRequest; readonly fitted: boolean }
+
+function binaryCompact(request: ModelRequest, indices: readonly number[], budget: ContextBudget, fits: Fits,
+  compact: Compactor = compactMessage): StageResult {
   if (indices.length === 0) return { request, fitted: false };
-  const maxRequest: ModelRequest = { ...request, messages: applyCompaction(request.messages, indices, indices.length) };
+  const at = (count: number): ModelRequest => ({ ...request, messages: applyCompaction(request.messages, indices, count, compact) });
+  const maxRequest = at(indices.length);
   if (!fits(maxRequest, budget)) return { request: maxRequest, fitted: false };
   let low = 1;
   let high = indices.length;
   let best = maxRequest;
   while (low <= high) {
     const middle = Math.floor((low + high) / 2);
-    const next: ModelRequest = { ...request, messages: applyCompaction(request.messages, indices, middle) };
+    const next = at(middle);
     if (fits(next, budget)) { best = next; high = middle - 1; } else low = middle + 1;
   }
   return { request: best, fitted: true };
 }
 
+/** Stage 4: key-facts summaries (oldest first) shrink to the bare header measured from the original output. */
+function headerOnlyStage(original: readonly Message[], current: ModelRequest, compacted: readonly number[], budget: ContextBudget,
+  fits: Fits): StageResult {
+  const headerAt = (index: number) => headerOnlyToolMessage(original[index] as ToolResultMessage);
+  const indices = [...compacted].sort((a, b) => a - b).filter(index => shrinks(current.messages[index]!, headerAt(index)));
+  return binaryCompact(current, indices, budget, fits, (_message, index) => headerAt(index));
+}
+
 /**
  * Fallback compaction inside the active turn when inter-turn summarization alone still exceeds the context budget.
  * Stage 1 compacts oldest completed non-skill tool outputs (keeping key facts); Stage 2 compacts oldest assistant text
- * and tool arguments; Stage 3 compacts active skill_read outputs only when Stages 1-2 still exceed the budget.
+ * and tool arguments; Stage 3 compacts protected skill_read outputs; Stage 4 drops the key facts of every compacted tool
+ * output (header only, ~50 B each) when the summaries themselves still exceed the budget. Every stage is deterministic.
  */
-export function compactIntraTurn(
-  request: ModelRequest,
-  protectedIds: ReadonlySet<MessageId>,
-  budget: ContextBudget,
-  fits: (candidate: ModelRequest, budget: ContextBudget) => boolean,
-): ModelRequest | undefined {
-  const skills = protectedSkillIndices(request.messages);
-  const stage1 = binaryCompact(request, compactableToolIndices(request.messages, protectedIds, skills), budget, fits);
+export function compactIntraTurn(request: ModelRequest, protectedIds: ReadonlySet<MessageId>, budget: ContextBudget,
+  fits: Fits): ModelRequest | undefined {
+  const skills = protectedSkillIndices(request.messages, protectedIds);
+  const stage1Indices = compactableToolIndices(request.messages, protectedIds, index => !skills.has(index));
+  const stage1 = binaryCompact(request, stage1Indices, budget, fits);
   if (stage1.fitted) return stage1.request;
   const stage2 = binaryCompact(stage1.request, compactableAssistantIndices(stage1.request.messages, protectedIds), budget, fits);
   if (stage2.fitted) return stage2.request;
-  const stage3Indices = [...skills].filter(idx => {
-    const msg = stage2.request.messages[idx];
-    return msg?.role === 'tool' && msg.outcome !== 'unknown' && protectedIds.has(msg.id);
-  });
+  const stage3Indices = compactableToolIndices(stage2.request.messages, protectedIds, index => skills.has(index));
   const stage3 = binaryCompact(stage2.request, stage3Indices, budget, fits);
-  return stage3.fitted ? stage3.request : undefined;
+  if (stage3.fitted) return stage3.request;
+  const stage4 = headerOnlyStage(request.messages, stage3.request, [...stage1Indices, ...stage3Indices], budget, fits);
+  return stage4.fitted ? stage4.request : undefined;
 }

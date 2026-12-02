@@ -39,13 +39,18 @@ function note(block: ContentBlock, reason: keyof typeof NOTES): ContentBlock {
 
 const oversize = (block: Extract<ContentBlock, { type: 'image' | 'audio' }>) => block.source.kind === 'inline' && block.source.data.length > MAX_MEDIA_BYTES;
 
+/**
+ * Messages the model has not answered yet: everything after the last assistant message (a parallel tool batch plus any
+ * steering user message appended at the step boundary). The window is bounded so that, once the model answers, an image
+ * that leaves the stretched window turns into a note at most MAX_UNSEEN_TAIL_MESSAGES (+ the new step) back, still inside
+ * the provider's 16-block cache anchor lag; unseen media further back in a huge batch follows the normal age rule.
+ */
+export const MAX_UNSEEN_TAIL_MESSAGES = 10;
+
 function unseenTailMessages(messages: readonly Message[]): number {
-  const last = messages.at(-1);
-  if (!last) return 0;
-  if (last.role === 'user') return 1;
-  let tools = 0;
-  for (let i = messages.length - 1; i >= 0 && messages[i]!.role === 'tool'; i--) tools++;
-  return tools;
+  let tail = 0;
+  for (let i = messages.length - 1; i >= 0 && messages[i]!.role !== 'assistant'; i--) tail++;
+  return Math.min(tail, MAX_UNSEEN_TAIL_MESSAGES);
 }
 
 /** Keeps the newest MAX_INLINE_MEDIA supported media blocks of the last MAX_MEDIA_AGE_MESSAGES messages inline (and up to MAX_UNSEEN_MEDIA in an unread tail); the rest become notes. */
