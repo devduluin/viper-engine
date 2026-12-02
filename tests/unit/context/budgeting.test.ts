@@ -136,3 +136,30 @@ test('intra-turn stage 2 compacts large assistant tool arguments and text while 
   assert.ok(JSON.stringify(firstCall).includes('_compacted'));
   assert.ok(JSON.stringify(lastCall).includes('code-3'));
 });
+
+test('intra-turn compaction preserves deterministic key facts and protects active skill_read results before other tool outputs', () => {
+  const skillStep = [
+    parseMessage({ id: 'call-skill', role: 'assistant', content: [], toolCalls: [{ id: 'tc-skill', name: 'os__skill_read', arguments: { skill: 'server-security-audit' } }] }),
+    parseMessage({ id: 'tool-skill', role: 'tool', toolCallId: 'tc-skill', outcome: 'success',
+      content: [{ type: 'text', text: '# SKILL AUDIT RULES\nUse --limit=4000.\n' + 'instruction '.repeat(260) }] }),
+  ];
+  const auditStep = [
+    parseMessage({ id: 'call-audit', role: 'assistant', content: [], toolCalls: [{ id: 'tc-audit', name: 'os__python_execute', arguments: {} }] }),
+    parseMessage({ id: 'tool-audit', role: 'tool', toolCallId: 'tc-audit', outcome: 'success',
+      content: [{ type: 'json', data: { host: '147.139.204.254', status: 'FAILED', fullOutputPath: '.viper/tmp/mcp-output-1.txt', partialText: 'detail '.repeat(600) } }] }),
+  ];
+  const tailStep = [
+    parseMessage({ id: 'call-tail', role: 'assistant', content: [], toolCalls: [{ id: 'tc-tail', name: 'os_file_read', arguments: { path: 'a.py' } }] }),
+    parseMessage({ id: 'tool-tail', role: 'tool', toolCallId: 'tc-tail', outcome: 'success', content: [{ type: 'text', text: 'latest '.repeat(120) }] }),
+  ];
+  const messages = [user('active-user', 'Run audit'), ...skillStep, ...auditStep, ...tailStep];
+  const tightPolicy = { ...policy, maxInputBytes: 6000, windowTokens: 4000, framingReserveTokens: 200 };
+  const result = prepare(contextInput(messages), tightPolicy);
+  const keptSkill = result.request.messages.find(m => m.id === 'tool-skill');
+  const compactedAudit = result.request.messages.find(m => m.id === 'tool-audit');
+  assert.ok(JSON.stringify(keptSkill).includes('Use --limit=4000'), 'active skill_read stays intact while non-skill tool outputs compact first');
+  const auditText = JSON.stringify(compactedAudit);
+  assert.ok(auditText.includes('Tool output compacted'));
+  assert.ok(auditText.includes('147.139.204.254'), 'key fact preserved');
+  assert.ok(auditText.includes('.viper/tmp/mcp-output-1.txt'), 'overflow pointer preserved');
+});

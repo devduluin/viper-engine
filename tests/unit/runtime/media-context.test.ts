@@ -2,20 +2,47 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ContentBlock } from '../../../src/contracts/messages/content.js';
 import type { Message } from '../../../src/contracts/messages/message.js';
-import { MAX_INLINE_MEDIA, MAX_MEDIA_AGE_MESSAGES, MAX_MEDIA_BYTES, MEDIA_BYTE_ALLOWANCE, measuredBytes, projectMedia } from '../../../src/agent/context/media.js';
+import { MAX_INLINE_MEDIA, MAX_MEDIA_AGE_MESSAGES, MAX_MEDIA_BYTES, MAX_UNSEEN_MEDIA, MEDIA_BYTE_ALLOWANCE, measuredBytes, projectMedia } from '../../../src/agent/context/media.js';
 
 // PLAN 12.4: screenshots reach the model natively, bounded, and never fail a conversation on a text-only model.
 const image = (data: string): ContentBlock => ({ type: 'image', source: { kind: 'inline', mediaType: 'image/png', encoding: 'base64', data } });
 const user = (id: string, content: ContentBlock[]) => ({ id, role: 'user', content }) as unknown as Message;
+const assistant = (id: string) => ({ id, role: 'assistant', content: [{ type: 'text', text: 'ok' }] }) as unknown as Message;
+const tool = (id: string, callId: string, content: ContentBlock[]) => ({ id, role: 'tool', toolCallId: callId, outcome: 'success', content }) as unknown as Message;
 const texts = (messages: readonly Message[]) => messages.flatMap(message => message.content).map(block => block.type === 'image' ? `img:${block.source.kind === 'inline' ? block.source.data : ''}` : block.type === 'text' ? block.text.slice(0, 22) : block.type);
 
-test('only the most recent images stay inline; older ones become a note, canonical messages are untouched', () => {
-  const history = [user('m1', [image('a'), { type: 'text', text: 'first' }]), user('m2', [image('b')]), user('m3', [image('c'), image('d')])];
+test('only the most recent images stay inline; older ones become a strict no-claim note, canonical messages are untouched', () => {
+  const history = [
+    user('m0', [image('zero')]),
+    user('m1', [image('a'), { type: 'text', text: 'first' }]),
+    user('m2', [image('b')]),
+    user('m3', [image('c'), image('d')]),
+  ];
   const projected = projectMedia(history, ['text', 'image', 'json']);
-  assert.equal(MAX_INLINE_MEDIA, 2);
-  assert.deepEqual(texts(projected), ['[Image omitted from co', 'first', '[Image omitted from co', 'img:c', 'img:d']);
+  assert.equal(MAX_INLINE_MEDIA, 4);
+  assert.deepEqual(texts(projected), ['[Image omitted from co', 'img:a', 'first', 'img:b', 'img:c', 'img:d']);
+  assert.match((projected[0]!.content[0] as { text: string }).text, /Do NOT describe or claim visual contents/);
   assert.equal(history[0]!.content[0]!.type, 'image', 'input is not mutated');
   assert.equal(projectMedia([user('t', [{ type: 'text', text: 'x' }])], ['text'])[0]!.content[0]!.type, 'text');
+});
+
+test('all images in an unread parallel tool batch reach the model together up to MAX_UNSEEN_MEDIA, then fall back to MAX_INLINE_MEDIA', () => {
+  const batch = [
+    assistant('a1'),
+    tool('t1', 'c1', [image('p1')]),
+    tool('t2', 'c2', [image('p2')]),
+    tool('t3', 'c3', [image('p3')]),
+    tool('t4', 'c4', [image('p4')]),
+    tool('t5', 'c5', [image('p5')]),
+    tool('t6', 'c6', [image('p6')]),
+  ];
+  assert.equal(MAX_UNSEEN_MEDIA, 8);
+  assert.deepEqual(texts(projectMedia(batch, ['text', 'image', 'json'])), ['ok', 'img:p1', 'img:p2', 'img:p3', 'img:p4', 'img:p5', 'img:p6']);
+  const nextTurn = [...batch, assistant('a2'), tool('t7', 'c7', [{ type: 'text', text: 'done' }])];
+  assert.deepEqual(
+    texts(projectMedia(nextTurn, ['text', 'image', 'json'])),
+    ['ok', '[Image omitted from co', '[Image omitted from co', 'img:p3', 'img:p4', 'img:p5', 'img:p6', 'ok', 'done'],
+  );
 });
 
 test('a model without image input gets a note instead of a failed step', () => {
