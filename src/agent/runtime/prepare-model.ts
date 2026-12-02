@@ -21,7 +21,7 @@ export async function prepareModelContext(context: StepContext, stepId: StepId, 
     discoveryExchanges: context.discovery.exchanges, deadlineAt: context.control.deadlineAt };
   if (input.context === undefined) return assembleContext(source, deps.model.capabilities, deps.clock.now());
   const prepared = prepareContext(source, deps.model.capabilities, deps.clock.now(), input.context,
-    state.contextCheckpoint, input.contextStartMessageId);
+    state.contextCheckpoint, input.contextStartMessageId, deps.model.projectObservations);
   state.contextCheckpoint = prepared.checkpoint;
   return prepared;
 }

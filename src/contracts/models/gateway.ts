@@ -63,5 +63,7 @@ export interface ModelCallOptions {
 
 export interface ModelGateway {
   readonly capabilities: ModelCapabilities;
+  /** Trusted host projection, reapplied to every fit candidate. Preserve message order, identities and calls. */
+  readonly projectObservations?: (messages: readonly Message[]) => readonly Message[];
   generate(request: ModelRequest, options?: ModelCallOptions): Promise<ModelResult>;
 }
