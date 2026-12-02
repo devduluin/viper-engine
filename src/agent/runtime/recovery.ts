@@ -96,14 +96,29 @@ function answered(history: readonly Message[]): boolean {
   return calls.every(id => results.has(id));
 }
 
+/** Titles (never internal tool names) of the steps this run completed, in order, without repeats. */
+function completedSteps(context: StepContext): { readonly titles: readonly string[]; readonly any: boolean } {
+  const succeeded = context.state.reports.filter(report => report.status === 'succeeded');
+  const titles = succeeded.map(report => context.index.find(report.name)?.definition.title?.trim() ?? '').filter(title => title !== '');
+  return { titles: [...new Set(titles)], any: succeeded.length > 0 };
+}
+
+function noticeText(label: string, done: ReturnType<typeof completedSteps>): string {
+  const next = 'Ketik **lanjut** untuk melanjutkan dari titik ini, atau pilih mode yang lebih mendalam.';
+  if (!done.any) return `Pekerjaan dihentikan karena mencapai batas ${label} untuk mode ini sebelum ada langkah yang selesai. ${next}`;
+  const steps = done.titles.length > 0 ? `Langkah yang sudah berhasil: **${done.titles.join('**, **')}**.` : 'Sebagian langkah sudah berhasil.';
+  return `${steps} Hasilnya sudah tersimpan, tetapi saya berhenti sebelum sempat menyusun jawaban karena mencapai batas `
+    + `${label} untuk mode ini. Ketik **lanjut** untuk melihat ringkasannya, atau pilih mode yang lebih mendalam.`;
+}
+
 /**
  * A run that reaches a configured limit ends with an explanation and a way to continue, not a bare failure. Only when
  * every tool call is answered (the notice must not split a call from its result) and the reason is a known limit.
+ * It names what already succeeded, so a completed action (a schedule created) is never reported as unfinished work.
  */
 export function limitNotice(context: StepContext, reason: RunStopReason): Message | undefined {
   const label = LIMIT_LABELS[reason];
   if (label === undefined || !answered(context.state.history)) return undefined;
-  const text = `Pekerjaan dihentikan karena mencapai batas ${label} untuk mode ini. Hasil yang sudah diperoleh tetap tersimpan `
-    + 'dan belum dipastikan selesai. Ketik **lanjut** untuk melanjutkan dari titik ini, atau pilih mode yang lebih mendalam.';
+  const text = noticeText(label, completedSteps(context));
   return parseMessage({ id: context.deps.ids.next('message'), role: 'assistant', content: [{ type: 'text', text }] });
 }

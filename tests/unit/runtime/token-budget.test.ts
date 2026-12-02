@@ -17,15 +17,34 @@ test('reservation clips output and preflight rejects an unaffordable prompt befo
   assert.equal(budget.used, 2800);
   assert.throws(() => budget.reserve(1, 1), /token_limit/);
 });
-test('provider usage includes cached tokens; unavailable usage retains the reservation', () => {
+test('cache reads count at a tenth (their price); unavailable usage retains the reservation', () => {
   const budget = new TokenBudget(10000);
   const first = budget.reserve(1000, 1000);
+  // 2500 input of which 2000 from the cache: 500 fresh + 200 for the reads + 300 output.
   budget.settle(first.reserved, { ...usage, cacheReadTokens: 2000 });
-  assert.equal(budget.used, 2800);
+  assert.equal(budget.used, 1000);
   const second = budget.reserve(1, 100);
   budget.settle(second.reserved, { source: 'unavailable', inputTokens: null, outputTokens: null, totalTokens: null });
-  assert.equal(budget.used, 2800 + second.reserved);
+  assert.equal(budget.used, 1000 + second.reserved);
   assert.doesNotThrow(() => budget.reserve(1, 1), 'media is priced by a fixed allowance in the estimate, never rejected');
+});
+test('a growing conversation served from the prompt cache keeps room for the final answer', () => {
+  // The dev incident: medium budget, three calls re-sending a ~39k prompt that is almost all cached.
+  const budget = new TokenBudget(100000);
+  for (let call = 0; call < 3; call += 1) {
+    const prompt = 38000 + call * 800;
+    const reserved = budget.reserve(prompt, 2048);
+    const cacheRead = call === 0 ? 0 : prompt - 900;
+    budget.settle(reserved.reserved, { source: 'provider', inputTokens: prompt, outputTokens: 250, totalTokens: prompt + 250,
+      cacheReadTokens: cacheRead, cacheWriteTokens: call === 0 ? prompt : 900 });
+  }
+  assert.ok(budget.used < 50000, `used ${budget.used}`);
+  // Without prompt caching every call still counts in full, as before.
+  const uncached = new TokenBudget(100000);
+  const reserved = uncached.reserve(38000, 2048);
+  uncached.settle(reserved.reserved, { source: 'provider', inputTokens: 38000, outputTokens: 250, totalTokens: 38250 });
+  assert.equal(uncached.used, 38250);
+  assert.throws(() => { uncached.reserve(38000, 2048); uncached.reserve(38000, 2048); }, /token_limit/);
 });
 test('crash reservation and selected ceilings survive budget checkpoint restore', () => {
   const input = testContext(); const limits = resolveRunLimits({ maxTotalTokens: 5000 });
