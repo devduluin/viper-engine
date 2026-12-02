@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { prepareContext } from '../../../src/agent/context/prepare.js';
+import { assertMessageHistory } from '../../../src/contracts/messages/history.js';
+import type { ContextCheckpoint } from '../../../src/contracts/context/checkpoint.js';
+import type { Message } from '../../../src/contracts/messages/message.js';
+import { SCRIPTED_CAPABILITIES } from '../../support/agent/scripted-model.js';
+import { contextInput, oldHistory, user, assistant } from '../../support/context/history.js';
+
+const budget = { windowTokens: 200000, framingReserveTokens: 128, maxInputBytes: 40000, maxSummaryBytes: 2048, recentTurns: 1 };
+
+/** One run whose current turn grows by one assistant step per model call, as a long tool-using run does. */
+function simulate(steps: number, keepCheckpoint: boolean) {
+  const base: Message[] = [...oldHistory(20, 1500), user('active-user', 'Current task')];
+  const cuts: number[] = []; const sizes: number[] = [];
+  let previous: ContextCheckpoint | undefined;
+  for (let step = 0; step < steps; step++) {
+    const messages = [...base, ...Array.from({ length: step }, (_, index) => assistant(`step-${index}`, `Step ${index}: ${'progress '.repeat(90)}`))];
+    const result = prepareContext(contextInput(messages), SCRIPTED_CAPABILITIES, 0, budget, keepCheckpoint ? previous : undefined);
+    assertMessageHistory(result.request.messages, { allowPendingToolCalls: false });
+    previous = result.checkpoint; cuts.push(result.checkpoint.coveredMessages); sizes.push(result.checkpoint.report.inputBytes);
+  }
+  return { cuts, sizes };
+}
+const moves = (cuts: readonly number[]) => cuts.slice(1).filter((cut, index) => cut !== cuts[index]).length;
+
+test('within a run the compaction cut stays put while it fits and moves in jumps, not one turn per step', () => {
+  const steps = 24;
+  const naive = simulate(steps, false); const stable = simulate(steps, true);
+  assert.ok(naive.cuts.some(cut => cut > 0), 'fixture must exercise compaction');
+  assert.ok(moves(naive.cuts) >= 6, `fixture must make the minimal cut move often (moved ${moves(naive.cuts)}x)`);
+  assert.ok(moves(stable.cuts) * 3 <= moves(naive.cuts), `stable cut moved ${moves(stable.cuts)}x vs ${moves(naive.cuts)}x`);
+  // A kept cut may retain more history than the minimal one (it still fits); every request stays within the budget.
+  for (const size of stable.sizes) assert.ok(size <= budget.maxInputBytes);
+});
+
+test('a kept cut reproduces the identical summary message, so the cached prefix is unchanged', () => {
+  const base: Message[] = [...oldHistory(20, 1500), user('active-user', 'Current task')];
+  const first = prepareContext(contextInput(base), SCRIPTED_CAPABILITIES, 0, budget);
+  const grown = [...base, assistant('step-0', 'small step')];
+  const second = prepareContext(contextInput(grown), SCRIPTED_CAPABILITIES, 0, budget, first.checkpoint);
+  assert.ok(first.checkpoint.coveredMessages > 0);
+  assert.equal(second.checkpoint.coveredMessages, first.checkpoint.coveredMessages);
+  const prefix = (messages: readonly Message[]) => JSON.stringify(messages.slice(0, -1));
+  assert.equal(prefix(second.request.messages.slice(0, first.request.messages.length + 1)), prefix([...first.request.messages, grown.at(-1)!]));
+});
