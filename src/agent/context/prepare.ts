@@ -43,9 +43,9 @@ function candidate(input: ContextInput, full: ModelRequest, historyView: readonl
  * input allowance free, so the following steps do not move it again. Omitted messages stay represented in the summary excerpt.
  */
 const CUT_HEADROOM = 0.15;
-// Rewrite a warm prefix in larger batches. Fall back to a smaller batch if recent or protected evidence needs the room.
-const PROACTIVE_HEADROOM = 0.5;
-const FALLBACK_PROACTIVE_HEADROOM = 0.25;
+// Rewrite a warm prefix in deep batches so most cache runway stays append-only; fall back if recent evidence needs room.
+const PROACTIVE_HEADROOM = 0.72;
+const FALLBACK_PROACTIVE_HEADROOM = 0.4;
 function withHeadroom(budget: ContextBudget, maxOutputTokens: number, headroom = CUT_HEADROOM): ContextBudget {
   const reserved = maxOutputTokens + budget.framingReserveTokens;
   const tokens = reserved + Math.floor(Math.max(0, budget.windowTokens - reserved) * (1 - headroom));

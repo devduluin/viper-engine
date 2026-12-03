@@ -33,5 +33,6 @@ test('input refresh preserves search exchanges; a refreshed catalog tool is call
   assert.equal(result.status, 'completed'); assert.deepEqual(mcp.calls.map(call => call.toolCallId), ['c1']);
   assert.equal(result.toolCalls[0]?.status, 'succeeded');
   assert.deepEqual(h.model.requests[2]?.tools.map(tool => tool.name), [TOOL_SEARCH_NAME, 'lookup', ASK_USER]);
+  assert.deepEqual(h.model.requests[2]?.tools[0], h.model.requests[0]?.tools[0], 'search_tools schema stays stable when a refreshed source appears');
   assert.ok(h.model.requests[2]?.messages.some(message => message.role === 'tool' && message.toolCallId === 's1'));
 });

@@ -51,3 +51,10 @@ test('3000 distractors stay outside model context while an exact workflow match 
   assert.deepEqual(subject.search({ query: 'journal', source: 'margin' })['loaded'], ['margin__journal']);
   assert.equal(subject.index.modelTools.length, 2);
 });
+test('saved discovery keeps search_tools schema byte-identical when unpinned sources change after resume', () => {
+  const initial = [runtimeTool('os__read'), runtimeTool('ext__search')];
+  const first = new ToolDiscovery(initial, context.scope, context.runId, { mode: 'on' });
+  const before = first.index.modelTools[0];
+  const resumed = new ToolDiscovery([runtimeTool('os__read')], context.scope, context.runId, { mode: 'on' }, first.snapshot());
+  assert.deepEqual(resumed.index.modelTools[0], before);
+});

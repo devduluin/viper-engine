@@ -23,7 +23,8 @@ export class ToolDiscovery {
     const ownerKey = createFingerprint({ actor: scope.actorId, app: scope.appId, tenant: scope.tenantId ?? null }, { domain: 'tool.discovery.owner', version: '1' });
     const enabled = settings.mode === 'on' || (settings.mode === 'auto' && (tools.length > settings.eagerMaxCount
       || schemaTokens(this.catalog.index.modelTools) > settings.eagerMaxTokens));
-    this.state = saved === undefined ? { version: 1, ownerKey, runId, settings, enabled, searches: 0, active: [], exchanges: [] } : parseToolDiscoveryState(saved);
+    this.state = saved === undefined ? { version: 1, ownerKey, runId, settings, enabled, searches: 0, active: [], exchanges: [],
+      sources: this.catalog.sources } : parseToolDiscoveryState(saved);
     if (this.state.ownerKey !== ownerKey || this.state.runId !== runId) throw new Error('Discovery checkpoint scope mismatch');
     this.state = { ...this.state, active: this.state.active.filter(item => this.catalog.key(item.alias) === item.key) };
     const current = this;
@@ -38,7 +39,9 @@ export class ToolDiscovery {
   }
   private modelTools() {
     const all = this.catalog.index.modelTools;
-    return !this.enabled ? all : Object.freeze([searchDefinition(this.catalog.sources),
+    // Pin the initial catalog source summary across approval/input resumes so external server changes do not break tools[0] cache.
+    const sources = this.state.sources ?? this.catalog.sources;
+    return !this.enabled ? all : Object.freeze([searchDefinition(sources),
       ...all.filter(tool => this.pinned(tool.name) || this.state.active.some(item => item.alias === tool.name))]);
   }
   private pinned(alias: string): boolean {

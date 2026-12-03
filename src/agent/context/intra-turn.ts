@@ -162,7 +162,7 @@ interface StageResult { readonly request: ModelRequest; readonly fitted: boolean
  * on earlier messages, so later requests reuse the same count until the turn has grown by a whole bucket.
  * The RECENT_KEPT newest compactable outputs are never pulled in by the rounding (only by the minimal fit itself).
  */
-const BUCKET_SHARE = 0.1;
+const BUCKET_SHARE = 0.25;
 const RECENT_KEPT = 2;
 
 function bucketBytes(budget: ContextBudget): number {
