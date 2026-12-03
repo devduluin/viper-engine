@@ -3,6 +3,7 @@ import type { ModelFailure } from '../../contracts/models/gateway.js';
 import { parseMessage } from '../../contracts/messages/parse-message.js';
 import type { LoopState, StepContext } from './types.js';
 import type { RunStopReason } from './types.js';
+import { BUDGET_CLOSING_NOTICE } from './outcome.js';
 
 const MAX_OUTPUT_RETRIES = 2;
 /** Waits before retrying a transient provider failure (network, rate limit, overloaded/5xx, timeout). */
@@ -103,10 +104,18 @@ function answered(history: readonly Message[]): boolean {
 export function limitNotice(context: StepContext, reason: RunStopReason): Message | undefined {
   const label = LIMIT_LABELS[reason];
   if (label === undefined || !answered(context.state.history)) return undefined;
-  const text = reason === 'token_limit'
-    ? 'Run mencapai batas token yang dipilih. Hasil yang sudah diperoleh tersimpan, tetapi pekerjaan belum dipastikan selesai. '
-      + 'Tinjau hasil terakhir dan gunakan anggaran yang lebih besar untuk tugas berikutnya bila diperlukan.'
-    : `Pekerjaan dihentikan karena mencapai batas ${label} untuk mode ini. Hasil yang sudah diperoleh tetap tersimpan `
-      + 'dan belum dipastikan selesai. Ketik **lanjut** untuk melanjutkan dari titik ini, atau pilih mode yang lebih mendalam.';
+  if (reason === 'token_limit') return tokenClosingNotice(context);
+  const text = `Pekerjaan dihentikan karena mencapai batas ${label} untuk mode ini. Hasil yang sudah diperoleh tetap tersimpan `
+    + 'dan belum dipastikan selesai. Ketik **lanjut** untuk melanjutkan dari titik ini, atau pilih mode yang lebih mendalam.';
   return parseMessage({ id: context.deps.ids.next('message'), role: 'assistant', content: [{ type: 'text', text }] });
+}
+
+/** Even a provider timeout or an unexpectedly high final charge must leave a user-visible result. */
+function tokenClosingNotice(context: StepContext): Message {
+  const completed = context.state.reports.filter(report => report.status === 'succeeded').length;
+  const held = completed > 0 ? ` Hasil dari ${completed} panggilan tool yang berhasil sudah tersimpan.` : ' Progres sudah tersimpan.';
+  return parseMessage({ id: context.deps.ids.next('message'), role: 'assistant', content: [
+    { type: 'json', data: { viperRunNotice: BUDGET_CLOSING_NOTICE } },
+    { type: 'text', text: `Batas token tercapai.${held} Tugas belum dipastikan selesai dan bisa dilanjutkan dari percakapan ini.` },
+  ] });
 }

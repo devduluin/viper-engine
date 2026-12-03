@@ -27,6 +27,7 @@ export function createViperEngine(pool: SqlPool, options: ViperEngineOptions) {
     clock, connectTimeoutMs, requestTimeoutMs });
   const mcp = new PooledMcpGateway(connections, clock, requestTimeoutMs, connectTimeoutMs);
   const driver = createDurableRunDriver(pool, {
+    sharedTaskTokenBudget: options.sharedTaskTokenBudget === true,
     model: settings.model.gateway, provider: settings.model.provider, mcp, validator: new JsonSchemaToolValidator(), policy: options.policy, clock, ids,
     resolveRunModel: options.resolveRunModel,
     configure: async (scope, checkpoint) => {

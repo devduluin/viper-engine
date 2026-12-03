@@ -3,6 +3,10 @@ import { BudgetExceeded } from './limits.js';
 
 const FRAMING_TOKENS = 2048;
 
+export class TaskTokenAdmissionDenied extends BudgetExceeded {
+  constructor() { super('token_limit'); }
+}
+
 /** Reserve before provider dispatch; an interrupted delivery conservatively retains its reservation. */
 export class TokenBudget {
   private charged: number;
@@ -10,6 +14,9 @@ export class TokenBudget {
   get enabled() { return this.maximum < Number.MAX_SAFE_INTEGER; }
   get used() { return this.charged; }
   get remaining() { return this.maximum - this.charged; }
+  canFit(input: number, output: number, available: number): boolean {
+    return input + FRAMING_TOKENS + output <= available;
+  }
   shouldClose(input: number, workOutput: number, closingOutput: number): boolean {
     if (!this.enabled) return false;
     // Leave enough room for a closing call after one more work call at the current context size.
@@ -17,16 +24,18 @@ export class TokenBudget {
     return this.remaining < twoPrompts + workOutput + closingOutput;
   }
   /** `input` already carries a fixed allowance per media block (context/media.ts), so media no longer rejects the step. */
-  reserve(input: number, requestedOutput: number) {
+  reserve(input: number, requestedOutput: number, available = this.remaining) {
     if (!this.enabled) return { output: requestedOutput, reserved: 0 };
     const prompt = input + FRAMING_TOKENS; // Input estimates are not a billing guarantee.
-    const remaining = this.remaining - prompt;
+    const remaining = Math.min(this.remaining, available) - prompt;
     if (remaining < 1) throw new BudgetExceeded('token_limit');
     const output = Math.min(requestedOutput, remaining);
     const reserved = prompt + output;
     this.charged += reserved;
     return { output, reserved };
   }
+  /** A refused journal reservation never reached the provider. */
+  release(reserved: number) { this.charged -= reserved; }
   settle(reserved: number, usage: ModelUsage) {
     if (!this.enabled) return;
     const actual = usage.source === 'provider' && usage.inputTokens !== null && usage.outputTokens !== null

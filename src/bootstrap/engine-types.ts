@@ -36,6 +36,8 @@ export interface ViperEngineOptions {
   /** Sub-agents (PLAN-SUBAGENTS): host-defined profiles and limits; absent = off. */
   readonly subAgents?: Omit<import('../application/durable/agents.js').SubAgentOptions, 'database'>;
   readonly budgetProfiles?: import('../contracts/models/budget-profiles.js').BudgetProfiles;
+  /** Share the root run's token limit with descendants, reserving room to close the task. */
+  readonly sharedTaskTokenBudget?: boolean;
   readonly defaultBudgetMode?: import('../contracts/models/budget-profiles.js').BudgetMode;
   readonly model: EngineModel;
   /** A host-owned task may use isolated text execution with a bound prompt and no tool ports. */

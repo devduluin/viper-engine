@@ -14,5 +14,6 @@ export function createDurableRunDriver(pool: SqlPool, deps: Omit<DurableDriverDe
   if (historyLimit !== undefined && (!Number.isSafeInteger(historyLimit) || historyLimit < 0 || historyLimit > 100_000)) throw new RangeError('Invalid history limit');
   if (isSqlitePool(pool)) return createSqliteDurableRunDriver(pool, deps, historyLimit);
   return new DurableRunDriver({ ...deps, leases: new PostgresRunLeaseStore(pool), runs: new PostgresRunStore(pool),
-    checkpoints: new PostgresCheckpointReader(pool, historyLimit), journal: new PostgresRunJournal(pool, historyLimit), steeringInputs: new PostgresRunSteering(pool) });
+    checkpoints: new PostgresCheckpointReader(pool, historyLimit),
+    journal: new PostgresRunJournal(pool, historyLimit, deps.sharedTaskTokenBudget), steeringInputs: new PostgresRunSteering(pool) });
 }

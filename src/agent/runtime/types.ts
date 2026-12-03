@@ -23,6 +23,7 @@ import type { ContextEvidenceProvider } from '../../contracts/context/evidence.j
 import type { ToolDiscoveryConfig } from '../../contracts/discovery/config.js';
 import type { ToolDiscoveryState } from '../../contracts/discovery/state.js';
 import type { ToolDiscovery } from '../discovery/controller.js';
+import type { TaskTokenUsage } from '../../contracts/state/task-tokens.js';
 
 export interface StepContext {
   readonly input: RunLoopInput; readonly deps: RunLoopDependencies; readonly index: ToolIndex;
@@ -66,7 +67,8 @@ export type RuntimeEvent =
   /** Auxiliary browser/native tools: the assistant message and its results, journaled together. */
   | { readonly type: 'client_tools_completed'; readonly messages: readonly Message[] }
   | { readonly type: 'agent_reports_delivered'; readonly messages: readonly Message[] }
-  | { readonly type: 'model_call_started'; readonly stepId: StepId; readonly modelCallId: ModelCallId; readonly contextCheckpoint?: ContextCheckpoint }
+  | { readonly type: 'model_call_started'; readonly stepId: StepId; readonly modelCallId: ModelCallId; readonly contextCheckpoint?: ContextCheckpoint;
+      readonly taskTokens?: 'work' | 'closing' }
   | { readonly type: 'model_call_finished'; readonly modelCallId: ModelCallId; readonly ok: boolean; readonly usage: ModelUsage; readonly failureCode?: ModelFailure['code']; readonly failureDetail?: string }
   | { readonly type: 'message_appended'; readonly message: Message; readonly decision?: 'final' | 'tool_calls' | 'needs_input' }
   | { readonly type: 'batch_finished' }
@@ -110,6 +112,7 @@ export interface RunLoopDependencies {
   readonly ids: IdGenerator;
   readonly validator: ToolArgumentValidator;
   readonly policy: ToolCallPolicy;
+  readonly taskTokens?: () => Promise<TaskTokenUsage | undefined>;
   /** Synchronous final admission after awaited intent, immediately before gateway invocation. */
   readonly beforeToolInvoke?: (tool: RuntimeTool, call: ToolCall) => CallRejection | undefined;
   /** Awaited in order. A throwing sink stops the loop; dispatch never starts before its intent event. */

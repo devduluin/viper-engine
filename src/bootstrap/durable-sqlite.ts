@@ -12,6 +12,7 @@ export function createSqliteDurableRunDriver(pool: SqlitePool,
   deps: Omit<DurableDriverDependencies, 'leases' | 'runs' | 'checkpoints' | 'journal' | 'steeringInputs'>, historyLimit?: number): DurableRunDriver {
   const clock = () => deps.clock.now();
   return new DurableRunDriver({ ...deps, leases: new SqliteRunLeaseStore(pool, clock), runs: new SqliteRunStore(pool, clock),
-    checkpoints: new SqliteCheckpointReader(pool, clock, historyLimit), journal: new SqliteRunJournal(pool, clock, historyLimit),
+    checkpoints: new SqliteCheckpointReader(pool, clock, historyLimit),
+    journal: new SqliteRunJournal(pool, clock, historyLimit, deps.sharedTaskTokenBudget),
     steeringInputs: new SqliteRunSteering(pool) });
 }

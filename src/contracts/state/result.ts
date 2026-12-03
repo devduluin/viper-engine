@@ -17,6 +17,7 @@ export type StateConflictCode =
   | 'idempotency_conflict'
   /** The bound MCP connection was revoked or needs re-authorization; approval cannot dispatch. */
   | 'access_revoked'
+  | 'task_budget_exhausted'
   /** A run may not conclude while a user steering message waits; the holder yields and consumes it first. */
   | 'steering_pending';
 

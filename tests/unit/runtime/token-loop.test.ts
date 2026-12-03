@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { harness, run, StubMcp, success, finalText, callsOf } from './harness.js';
 import { initialState, encodeState, decodeState } from '../../../src/application/durable/state.js';
+import { TaskTokenAdmissionDenied } from '../../../src/agent/policies/token-budget.js';
+import type { RuntimeEvent } from '../../../src/agent/runtime/types.js';
 
 test('unaffordable prompt stops before any model/tool request and appends a bounded stop notice', async () => {
   const h = harness([], new StubMcp(() => success({})), { input: { limits: { maxTotalTokens: 1 } } });
   const result = await run(h);
   assert.equal(result.reason, 'token_limit'); assert.equal(h.model.requests.length, 0);
-  assert.match(JSON.stringify(result.messages), /batas token/);
+  assert.match(JSON.stringify(result.messages), /batas token/i);
   assert.equal(h.events.some(event => event.type === 'model_call_started'), false);
 });
 test('provider reconciliation blocks the next step, preserves successful tool results and marks partial', async () => {
@@ -108,4 +110,55 @@ test('a closing call compacts older evidence when the remaining run budget canno
   assert.match(prompt, /Tool output compacted/);
   assert.match(prompt, /result-1 type declaration/);
   assert.match(JSON.stringify(result.messages), /result-0 type declaration/);
+});
+
+test('the root can spend its closing reserve after a sibling wins the final work reservation', async () => {
+  let workRemaining = 45_000;
+  const phases: string[] = [];
+  const observe = (event: RuntimeEvent) => {
+    if (event.type !== 'model_call_started') return;
+    phases.push(event.taskTokens ?? 'local');
+    if (event.taskTokens === 'work') {
+      workRemaining = 0;
+      throw new TaskTokenAdmissionDenied();
+    }
+  };
+  const h = harness([finalText('Progres tersimpan. Verifikasi masih perlu dilanjutkan.')], new StubMcp(() => success({})), {
+    input: { maxOutputTokens: 16_384, limits: { maxTotalTokens: 15_000_000 } },
+    deps: { taskTokens: async () => ({ root: true, closing: false, remaining: 85_000, workRemaining }), onEvent: observe },
+  });
+  const result = await run(h);
+  assert.deepEqual(phases, ['work', 'closing']);
+  assert.equal(h.model.requests.length, 1);
+  assert.equal(h.model.requests[0]?.maxOutputTokens, 1024);
+  assert.deepEqual(h.model.requests[0]?.tools, []);
+  assert.equal(result.status, 'partial');
+  assert.equal(result.reason, 'token_budget_closing');
+  assert.match(JSON.stringify(result.messages), /Verifikasi masih perlu/);
+});
+
+test('exhaustion and failure of the closing model both persist a short partial message', async () => {
+  const rejected = { ok: false, error: { code: 'rate_limited', message: 'fixture', retryable: true },
+    usage: { source: 'unavailable', inputTokens: null, outputTokens: null, totalTokens: null } } as const;
+  for (const remaining of [0, 40_000]) {
+    const h = harness([rejected], new StubMcp(() => success({})), {
+      deps: { taskTokens: async () => ({ root: true, closing: false, remaining, workRemaining: 0 }) },
+    });
+    const result = await run(h);
+    assert.equal(h.model.requests.length, remaining === 0 ? 0 : 1);
+    assert.equal(result.status, 'partial');
+    assert.equal(result.reason, 'token_limit');
+    assert.match(JSON.stringify(result.messages), /token_budget_closing.*Batas token tercapai.*Progres sudah tersimpan/);
+  }
+});
+
+test('an unexpected closing provider exception still leaves a user-visible partial response', async () => {
+  const h = harness([], new StubMcp(() => success({})), {
+    deps: { taskTokens: async () => ({ root: true, closing: false, remaining: 40_000, workRemaining: 0 }) },
+  });
+  const result = await run({ ...h, deps: { ...h.deps, model: { capabilities: h.model.capabilities,
+    generate: async () => { throw new Error('private provider diagnostic'); } } } });
+  assert.equal(result.status, 'partial');
+  assert.match(JSON.stringify(result.messages), /Progres sudah tersimpan/);
+  assert.doesNotMatch(JSON.stringify(result.messages), /private provider diagnostic/);
 });

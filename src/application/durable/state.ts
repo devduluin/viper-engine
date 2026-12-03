@@ -25,6 +25,7 @@ export interface DurableState extends DurableContextState {
   budget: BudgetState; modelCalls: number; reports: ToolCallReport[]; stepIndex: number;
   stepId?: StepId; modelCallId?: ModelCallId; modelPending: boolean;
   modelFailureCode?: string;
+  taskClosing?: true;
 }
 
 function number(value: unknown): number {
@@ -51,8 +52,9 @@ function positive(value: unknown): number {
 
 const STATUSES = ['succeeded', 'failed', 'unknown', 'rejected', 'cancelled', 'awaiting_approval', 'deferred'] as const;
 const PHASES = ['model', 'calls', 'correction', 'input', 'final'] as const;
-function savedFailure(value: JsonObject) {
-  return value['modelFailureCode'] === undefined ? {} : { modelFailureCode: text(value['modelFailureCode']) };
+function savedStateFlags(value: JsonObject) {
+  return { ...(value['modelFailureCode'] === undefined ? {} : { modelFailureCode: text(value['modelFailureCode']) }),
+    ...(value['taskClosing'] === true ? { taskClosing: true as const } : {}) };
 }
 function member<T extends string>(value: unknown, choices: readonly T[]): T {
   const found = choices.find(choice => choice === value);
@@ -75,7 +77,7 @@ export function decodeState(value: JsonObject): DurableState {
   return { version: 1, phase: member(value['phase'], PHASES), model: text(value['model']),
     ...(value['historyWindowFirst'] === undefined ? {} : { historyWindowFirst: value['historyWindowFirst'] === null ? null : text(value['historyWindowFirst']) }),
     ...(value['provider'] === undefined ? {} : { provider: text(value['provider']) }),
-    ...savedFailure(value),
+    ...savedStateFlags(value),
     maxModelCalls: positive(value['maxModelCalls']), maxOutputTokens: positive(value['maxOutputTokens']),
     limits: resolveRunLimits(parseJsonObject(value['limits'])), deadlineAt: number(value['deadlineAt']),
     budget: parseBudgetState(value['budget']), modelCalls: number(value['modelCalls']), reports,

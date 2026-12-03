@@ -1,25 +1,52 @@
 import type { RuntimeEvent } from '../../agent/runtime/types.js';
 import type { JournalCommand } from '../../contracts/state/journal.js';
 import { proposals, dispatchCommands, reportCommands, approvalEvents } from './tool-commands.js';
-import type { DurableSession } from './session.js';
+import { JournalError, type DurableSession } from './session.js';
 import { settlePending } from './recovery.js';
 import { withDeadline } from '../../shared/async/deadline.js';
 import { steeringConsumption, steeringStopGuard } from './steering.js';
+import { TaskTokenAdmissionDenied } from '../../agent/policies/token-budget.js';
+import type { TaskTokenCommit } from '../../contracts/state/task-tokens.js';
 
 const UNAVAILABLE = { source: 'unavailable', inputTokens: null, outputTokens: null, totalTokens: null } as const;
 
 export async function persistEvent(session: DurableSession, event: RuntimeEvent): Promise<void> {
   await session.guard.refresh();
-  const commands = event.type === 'agent_reports_delivered' ? session.messages(event.messages) : eventCommands(session, event);
-  if (event.type === 'run_stopped' && !event.status.startsWith('waiting_')) commands.unshift(...settlePending(session, event.reason === 'cancelled'));
-  if (event.type === 'run_stopped') commands.unshift(...steeringStopGuard(session, event.status, event.reason));
-  await session.commit(commands);
+  await persistJournalEvent(session, event);
   if (session.deps.onEvent !== undefined && !session.guard.cancelled) {
     await withDeadline(async () => session.deps.onEvent?.(event), {
       operationName: 'durable observer', timeoutMs: Math.max(0, session.state.deadlineAt - session.deps.clock.now()), signal: session.guard.controller.signal,
     });
     if (event.type !== 'run_stopped') await session.guard.refresh();
   }
+}
+
+function accountingMode(session: DurableSession, event: RuntimeEvent): TaskTokenCommit | undefined {
+  if (event.type === 'model_call_started') return event.taskTokens;
+  if (session.context?.deps.taskTokens && (event.type === 'model_call_finished' || event.type === 'run_stopped')) return 'settle';
+  return undefined;
+}
+
+async function persistJournalEvent(session: DurableSession, event: RuntimeEvent) {
+  const mode = accountingMode(session, event);
+  const modelStartBefore = event.type === 'model_call_started' && event.taskTokens !== undefined ? { ...session.state } : undefined;
+  const commands = journalCommands(session, event);
+  try {
+    await session.commit(commands, mode);
+  } catch (error) {
+    if (modelStartBefore === undefined || !(error instanceof JournalError) || error.code !== 'task_budget_exhausted') throw error;
+    // The fenced transaction changed nothing. Restore the working copy before attempting a closing call.
+    delete session.state.stepId; delete session.state.modelCallId; delete session.state.contextCheckpoint; delete session.state.taskClosing;
+    Object.assign(session.state, modelStartBefore);
+    throw new TaskTokenAdmissionDenied();
+  }
+}
+
+function journalCommands(session: DurableSession, event: RuntimeEvent) {
+  const commands = event.type === 'agent_reports_delivered' ? session.messages(event.messages) : eventCommands(session, event);
+  if (event.type === 'run_stopped' && !event.status.startsWith('waiting_')) commands.unshift(...settlePending(session, event.reason === 'cancelled'));
+  if (event.type === 'run_stopped') commands.unshift(...steeringStopGuard(session, event.status, event.reason));
+  return commands;
 }
 
 function eventCommands(session: DurableSession, event: Exclude<RuntimeEvent, { type: 'agent_reports_delivered' }>): JournalCommand[] {
@@ -65,6 +92,7 @@ function toolReport(session: DurableSession, event: Extract<RuntimeEvent, { type
 
 function modelStart(session: DurableSession, event: Extract<RuntimeEvent, { type: 'model_call_started' }>): JournalCommand[] {
   if (event.contextCheckpoint !== undefined) session.state.contextCheckpoint = event.contextCheckpoint;
+  if (event.taskTokens === 'closing') session.state.taskClosing = true;
   session.state.stepIndex += 1; session.state.stepId = event.stepId; session.state.modelCallId = event.modelCallId; session.state.modelPending = true;
   const at = session.deps.clock.now(); const runId = session.claim.runId;
   return [{ kind: 'step_start', input: { runId, stepId: event.stepId, stepIndex: session.state.stepIndex, at,

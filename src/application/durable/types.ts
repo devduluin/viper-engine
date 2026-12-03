@@ -8,6 +8,7 @@ import type { RunLoopDependencies, RunLoopInput } from '../../agent/runtime/type
 
 export interface DurableDriverDependencies extends RunLoopDependencies {
   readonly leases: RunLeaseStore; readonly runs: RunStore; readonly checkpoints: CheckpointReader; readonly journal: RunJournal;
+  readonly sharedTaskTokenBudget?: boolean;
   /** Mid-run user messages queued by the API; absent = steering off (waiting inputs are discarded at stop). */
   readonly steeringInputs?: RunSteeringReader;
   /** Trusted server composition refreshes authorized tools and instructions for this owner. */
