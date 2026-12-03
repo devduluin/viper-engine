@@ -133,7 +133,7 @@ async function concludeAnswer(context: StepContext, decision: Exclude<ModelDecis
   interrupted: ReturnType<StepContext['control']['check']>): Promise<RunStop | undefined> {
   if (interrupted !== undefined) return guardedStop(interrupted, context.state.reports);
   if (await appendSteering(context)) return undefined; // answer the user's new message before concluding
-  if (decision.kind === 'final') return finalAnswerStop(context.state.reports);
+  if (decision.kind === 'final') return finalAnswerStop(context.state.reports, context.state.history.at(-1));
   return { status: 'waiting_for_input', reason: 'needs_input', question: decision.question };
 }
 

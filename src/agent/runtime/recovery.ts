@@ -103,7 +103,10 @@ function answered(history: readonly Message[]): boolean {
 export function limitNotice(context: StepContext, reason: RunStopReason): Message | undefined {
   const label = LIMIT_LABELS[reason];
   if (label === undefined || !answered(context.state.history)) return undefined;
-  const text = `Pekerjaan dihentikan karena mencapai batas ${label} untuk mode ini. Hasil yang sudah diperoleh tetap tersimpan `
-    + 'dan belum dipastikan selesai. Ketik **lanjut** untuk melanjutkan dari titik ini, atau pilih mode yang lebih mendalam.';
+  const text = reason === 'token_limit'
+    ? 'Run mencapai batas token yang dipilih. Hasil yang sudah diperoleh tersimpan, tetapi pekerjaan belum dipastikan selesai. '
+      + 'Tinjau hasil terakhir dan gunakan anggaran yang lebih besar untuk tugas berikutnya bila diperlukan.'
+    : `Pekerjaan dihentikan karena mencapai batas ${label} untuk mode ini. Hasil yang sudah diperoleh tetap tersimpan `
+      + 'dan belum dipastikan selesai. Ketik **lanjut** untuk melanjutkan dari titik ini, atau pilih mode yang lebih mendalam.';
   return parseMessage({ id: context.deps.ids.next('message'), role: 'assistant', content: [{ type: 'text', text }] });
 }

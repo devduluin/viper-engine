@@ -7,20 +7,43 @@ import { MEMORY_TOOLS } from './memory-definitions.js';
 import { agentToolDefinitions } from './agent-definitions.js';
 import { ASK_USER_TOOL } from './ask-user.js';
 import { outputAllowance, recoveryInstructions } from './recovery.js';
+import { parseMessage } from '../../contracts/messages/parse-message.js';
+import { resolveContextBudget, type ContextBudget } from '../../contracts/context/budget.js';
 
-export async function prepareModelContext(context: StepContext, stepId: StepId, modelCallId: ModelCallId) {
+export function closingOutputAllowance(context: StepContext): number {
+  return Math.min(context.input.maxOutputTokens, 4096);
+}
+const CLOSE_NOTICE = 'The token budget for this run is nearly exhausted. Give the user a concise final answer now in their language. '
+  + 'Report only work and results supported by the conversation, distinguish unfinished or unverified work, and suggest concrete next steps. '
+  + 'Do not claim the task is complete if it is unfinished. Do not ask a blocking question or call tools.';
+
+function modelInstructions(context: StepContext, closing: boolean) {
+  const notice = closing
+    ? [parseMessage({ id: context.deps.ids.next('message'), role: 'system', content: [{ type: 'text', text: CLOSE_NOTICE }] })]
+    : recoveryInstructions(context);
+  return [...(context.input.instructions ?? []), ...notice];
+}
+
+function closingContextBudget(options: Partial<ContextBudget>, remaining: number): ContextBudget {
+  const budget = resolveContextBudget(options);
+  const target = Math.min(remaining, budget.compactAtTokens ?? budget.windowTokens);
+  return target <= budget.framingReserveTokens ? budget : { ...budget, compactAtTokens: target };
+}
+
+export async function prepareModelContext(context: StepContext, stepId: StepId, modelCallId: ModelCallId, closing = false) {
   const { input, deps, state } = context;
   const provider = deps.contextEvidence;
   const evidence = provider === undefined ? [] : await context.control.call(signal => provider(
     { scope: input.scope, conversationId: input.conversationId, runId: input.runId }, { signal }));
   const source = { scope: input.scope, conversationId: input.conversationId, runId: input.runId, stepId, modelCallId,
-    model: input.model, maxOutputTokens: outputAllowance(context),
-    tools: [...context.index.modelTools, ...await clientToolDefinitions(context), ...(deps.userMemory === undefined ? [] : MEMORY_TOOLS),
+    model: input.model, maxOutputTokens: closing ? closingOutputAllowance(context) : outputAllowance(context),
+    tools: closing ? [] : [...context.index.modelTools, ...await clientToolDefinitions(context), ...(deps.userMemory === undefined ? [] : MEMORY_TOOLS),
       ...(deps.agents === undefined ? [] : agentToolDefinitions(deps.agents.profiles)), ...(deps.askUser === false ? [] : [ASK_USER_TOOL])],
-    history: { ...input.history, messages: state.history }, instructions: [...(input.instructions ?? []), ...recoveryInstructions(context)], evidence,
+    history: { ...input.history, messages: state.history }, instructions: modelInstructions(context, closing), evidence,
     discoveryExchanges: context.discovery.exchanges, deadlineAt: context.control.deadlineAt };
   if (input.context === undefined) return assembleContext(source, deps.model.capabilities, deps.clock.now());
-  const prepared = prepareContext(source, deps.model.capabilities, deps.clock.now(), input.context,
+  const budget = closing ? closingContextBudget(input.context, context.budget.tokens.remaining) : input.context;
+  const prepared = prepareContext(source, deps.model.capabilities, deps.clock.now(), budget,
     state.contextCheckpoint, input.contextStartMessageId, deps.model.projectObservations);
   state.contextCheckpoint = prepared.checkpoint;
   return prepared;

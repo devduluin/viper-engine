@@ -34,6 +34,8 @@ function terminalReason(item: ReplayItem): JsonObject {
   if (reason === 'model_failure') return publicModelFailure(item.event.payload['modelFailureCode']) ??
     { code: 'MODEL_FAILURE', message: 'Model provider request failed' };
   if (reason === 'unknown_outcome') return { code: 'OUTCOME_UNKNOWN', message: 'Execution retains an unknown remote effect' };
+  if (reason === 'token_budget_closing') return {
+    code: 'BUDGET_EXCEEDED', message: 'Execution ended with a progress summary to stay within the token budget', limit: 'token_limit' };
   if (typeof reason === 'string' && /^(deadline_exceeded|.*_limit)$/.test(reason)) return {
     code: 'BUDGET_EXCEEDED', message: 'Execution reached its configured limit', limit: reason };
   return { code: 'INVALID_STATE', message: 'Execution did not complete; inspect the run snapshot and messages' };

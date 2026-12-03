@@ -14,7 +14,7 @@ import { assertContextCheckpoint } from './checkpoint.js';
 import { assertMessageHistory } from '../../contracts/messages/history.js';
 import { withDiscoveryExchanges } from './transient.js';
 import { measuredBytes, projectMedia } from './media.js';
-import { compactIntraTurn } from './intra-turn.js';
+import { compactIntraTurn, intraTurnPlan, replayIntraTurn } from './intra-turn.js';
 
 interface Selection { readonly request: ModelRequest; readonly covered: number; readonly digest: string; readonly excerpt: string }
 type ProjectObservations = (messages: readonly Message[]) => readonly Message[];
@@ -28,12 +28,12 @@ function anchor(input: ContextInput, previous?: ContextCheckpoint, start?: Messa
   if (id === undefined) throw new Error('Context history is empty');
   if (!input.history.messages.some(message => message.id === id)) throw new Error('Context anchor missing from history'); return id;
 }
-function candidate(input: ContextInput, full: ModelRequest, covered: number, budget: ContextBudget): Selection {
+function candidate(input: ContextInput, full: ModelRequest, historyView: readonly Message[], covered: number, budget: ContextBudget): Selection {
   const prefix = input.history.messages.slice(0, covered);
   const summary = summarizedPrefix(input, prefix, budget.maxSummaryBytes, 2);
   const instructions = (input.instructions?.length ?? 0) + (input.evidence?.length ?? 0);
   const messages: readonly Message[] = withDiscoveryExchanges([...full.messages.slice(0, instructions), summary.message,
-    ...input.history.messages.slice(covered)], input.discoveryExchanges);
+    ...historyView.slice(covered)], input.discoveryExchanges);
   assertMessageHistory(messages, { allowPendingToolCalls: false });
   return { request: { ...full, messages }, covered, digest: summary.digest, excerpt: summary.excerpt };
 }
@@ -43,18 +43,22 @@ function candidate(input: ContextInput, full: ModelRequest, covered: number, bud
  * input allowance free, so the following steps do not move it again. Omitted messages stay represented in the summary excerpt.
  */
 const CUT_HEADROOM = 0.15;
-function withHeadroom(budget: ContextBudget, maxOutputTokens: number): ContextBudget {
+// Rewrite a warm prefix in larger batches. Fall back to a smaller batch if recent or protected evidence needs the room.
+const PROACTIVE_HEADROOM = 0.5;
+const FALLBACK_PROACTIVE_HEADROOM = 0.25;
+function withHeadroom(budget: ContextBudget, maxOutputTokens: number, headroom = CUT_HEADROOM): ContextBudget {
   const reserved = maxOutputTokens + budget.framingReserveTokens;
-  const tokens = reserved + Math.floor(Math.max(0, budget.windowTokens - reserved) * (1 - CUT_HEADROOM));
-  return { ...budget, windowTokens: Math.max(1, tokens), maxInputBytes: Math.max(1, Math.floor(budget.maxInputBytes * (1 - CUT_HEADROOM))) };
+  const tokens = reserved + Math.floor(Math.max(0, budget.windowTokens - reserved) * (1 - headroom));
+  return { ...budget, windowTokens: Math.max(1, tokens), maxInputBytes: Math.max(1, Math.floor(budget.maxInputBytes * (1 - headroom))) };
 }
-interface CutSearch { readonly input: ContextInput; readonly full: ModelRequest; readonly turns: readonly { readonly start: number }[];
-  readonly budget: ContextBudget; readonly candidateFits: typeof fits }
+interface CutSearch { readonly selectCut: (covered: number) => Selection; readonly full: ModelRequest;
+  readonly turns: readonly { readonly start: number }[]; readonly budget: ContextBudget; readonly candidateFits: typeof fits;
+  readonly aggressive: boolean }
 /** Smallest turn index in [1, maximum) whose candidate fits `limit`; `fallback` when none does. */
 function smallestFit(search: CutSearch, maximum: number, limit: ContextBudget, fallback: Selection): Selection {
   let best = fallback; let low = 1; let high = maximum - 1;
   while (low <= high) {
-    const middle = Math.floor((low + high) / 2); const next = candidate(search.input, search.full, search.turns[middle]!.start, search.budget);
+    const middle = Math.floor((low + high) / 2); const next = search.selectCut(search.turns[middle]!.start);
     if (search.candidateFits(next.request, limit)) { best = next; high = middle - 1; } else low = middle + 1;
   }
   return best;
@@ -63,45 +67,61 @@ function previousCut(search: CutSearch, maximum: number, previous: ContextCheckp
   const covered = previous?.coveredMessages ?? 0;
   const index = covered > 0 ? search.turns.findIndex(turn => turn.start === covered) : -1;
   if (index < 1 || index > maximum) return undefined;
-  const kept = candidate(search.input, search.full, covered, search.budget);
+  const kept = search.selectCut(covered);
   return search.candidateFits(kept.request, search.budget) ? kept : undefined;
 }
-function stableCut(search: CutSearch, maximum: number, deepest: Selection, previous: ContextCheckpoint | undefined): Selection {
-  const kept = previousCut(search, maximum, previous);
-  if (kept !== undefined) return kept;
+function stableCut(search: CutSearch, maximum: number, deepest: Selection): Selection {
   const roomy = withHeadroom(search.budget, search.full.maxOutputTokens);
   const jump = search.candidateFits(deepest.request, roomy) ? deepest : undefined;
   if (jump !== undefined) return smallestFit(search, maximum, roomy, jump);
   return smallestFit(search, maximum, search.budget, deepest);
 }
-function select(input: ContextInput, full: ModelRequest, preserve: MessageId, budget: ContextBudget, candidateFits: typeof fits,
-  previous?: ContextCheckpoint): Selection {
-  if (candidateFits(full, budget)) return { request: full, covered: 0, digest: prefixDigest(input, []), excerpt: '' };
+function select(input: ContextInput, original: ModelRequest, preserve: MessageId, budget: ContextBudget, candidateFits: typeof fits,
+  previous: ContextCheckpoint | undefined, aggressive: boolean): Selection | undefined {
+  const full = { ...original, messages: replayIntraTurn(previous?.intraTurn)(original.messages) };
+  const uncut = { request: full, covered: 0, digest: prefixDigest(input, []), excerpt: '' };
+  if (!previous?.coveredMessages && candidateFits(full, budget)) return uncut;
   const turns = historyTurns(input.history.messages, preserve);
   const protectedIndex = turns.findIndex(turn => turn.protected);
   const maximum = Math.min(protectedIndex, Math.max(0, turns.length - budget.recentTurns));
+  const byId = new Map(full.messages.map(message => [message.id, message]));
+  const historyView = input.history.messages.map(message => byId.get(message.id) ?? message);
+  const selectCut = (covered: number) => candidate(input, full, historyView, covered, budget);
+  const search = { selectCut, full, turns, budget, candidateFits, aggressive };
+  const kept = previousCut(search, maximum, previous) ?? (candidateFits(full, budget) ? uncut : undefined);
+  if (kept !== undefined) return kept;
   const protectedStart = turns[protectedIndex]?.start ?? input.history.messages.length;
-  const protectedIds = new Set(input.history.messages.slice(protectedStart).map(message => message.id));
-  if (maximum < 1) {
-    const compacted = compactIntraTurn(full, protectedIds, budget, candidateFits);
-    if (compacted !== undefined) return { request: compacted, covered: 0, digest: prefixDigest(input, []), excerpt: '' };
-    throw new BudgetExceeded('context_input_limit');
-  }
-  const deepest = candidate(input, full, turns[maximum]!.start, budget);
-  if (!candidateFits(deepest.request, budget)) {
-    const compacted = compactIntraTurn(deepest.request, protectedIds, budget, candidateFits);
-    if (compacted !== undefined) return { ...deepest, request: compacted };
-    throw new BudgetExceeded('context_input_limit');
-  }
-  return stableCut({ input, full, turns, budget, candidateFits }, maximum, deepest, previous);
+  return finishSelection(search, maximum, uncut, historyView, protectedStart);
 }
-function projectedFit(projection: ProjectObservations | undefined) {
+
+function finishSelection(search: CutSearch, maximum: number, uncut: Selection, retained: readonly Message[], protectedStart: number): Selection | undefined {
+  if (maximum < 1) return compactRetained(uncut, retained, protectedStart, search);
+  const deepest = search.selectCut(search.turns[maximum]!.start);
+  return search.candidateFits(deepest.request, search.budget) ? stableCut(search, maximum, deepest)
+    : compactRetained(deepest, retained, protectedStart, search);
+}
+
+function compactRetained(selection: Selection, retained: readonly Message[], protectedStart: number,
+  { budget, candidateFits, aggressive }: CutSearch): Selection | undefined {
+  // A new "continue" turn can inherit a previous run larger than the whole window. Keep its requests and standalone
+  // answers in view, and compact the bulky tool exchanges even when recent-turn retention precludes a summary cut.
+  const eligible = retained.slice(selection.covered).filter((message, index) => message.role === 'tool'
+    || (message.role === 'assistant' && (index + selection.covered >= protectedStart || (message.toolCalls?.length ?? 0) > 0)));
+  const ids = new Set(eligible.map(message => message.id));
+  const target = aggressive ? budget : withHeadroom(budget, selection.request.maxOutputTokens, PROACTIVE_HEADROOM);
+  const request = candidateFits(selection.request, target) ? selection.request
+    : compactIntraTurn(selection.request, ids, target, candidateFits, aggressive)
+      ?? (aggressive ? undefined : compactIntraTurn(selection.request, ids,
+        withHeadroom(budget, selection.request.maxOutputTokens, FALLBACK_PROACTIVE_HEADROOM), candidateFits, false));
+  return request === undefined ? undefined : { ...selection, request };
+}
+
+function projectedFit(projection: ProjectObservations | undefined, contentTypes: ModelCapabilities['contentTypes']) {
   const views = new WeakMap<ModelRequest, ModelRequest>();
   const project = (raw: ModelRequest): ModelRequest => {
-    if (projection === undefined) return raw;
     const cached = views.get(raw);
     if (cached !== undefined) return cached;
-    const view = { ...raw, messages: projection(raw.messages) };
+    const view = { ...raw, messages: projectMedia(projection?.(raw.messages) ?? raw.messages, contentTypes) };
     views.set(raw, view);
     return view;
   };
@@ -113,13 +133,19 @@ export function prepareContext(input: ContextInput, capabilities: ModelCapabilit
   previous?: ContextCheckpoint, start?: MessageId, projection?: ProjectObservations) {
   const budget = resolveContextBudget(options); const full = assembleContext(input, capabilities, now);
   if (previous !== undefined) assertContextCheckpoint(input, previous, budget);
-  const { project, fit } = projectedFit(projection);
-  const preserve = anchor(input, previous, start); const selected = select(input, full.request, preserve, budget, fit, previous);
-  const outbound = project(selected.request);
-  const request = Object.freeze({ ...outbound, messages: projectMedia(outbound.messages, capabilities.contentTypes) });
+  const { project, fit } = projectedFit(projection, capabilities.contentTypes);
+  const preserve = anchor(input, previous, start);
+  const target = budget.compactAtTokens;
+  const compacted = target === undefined ? undefined
+    : select(input, full.request, preserve, { ...budget, windowTokens: target }, fit, previous, false);
+  const selected = compacted ?? select(input, full.request, preserve, budget, fit, previous, true);
+  if (selected === undefined) throw new BudgetExceeded('context_input_limit');
+  const request = Object.freeze(project(selected.request));
   const estimate = estimateContextText(request);
+  const intraTurn = intraTurnPlan(selected.request.messages, input.history.messages);
   const checkpoint: ContextCheckpoint = Object.freeze({ version: 2, conversationId: input.conversationId, runId: input.runId,
     preserveFromMessageId: preserve, coveredMessages: selected.covered, sourceDigest: selected.digest, excerpt: selected.excerpt,
+    ...(intraTurn.length === 0 ? {} : { intraTurn }),
     report: Object.freeze({ inputMessages: full.request.messages.length, selectedMessages: request.messages.length, omittedMessages: selected.covered,
       beforeTokens: full.estimate.tokens, afterTokens: estimate.tokens, inputBytes: bytes(request), approximate: true,
       hasUnpricedMedia: estimate.hasUnpricedMedia, excludesProviderFraming: true }) });

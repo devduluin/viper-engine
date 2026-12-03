@@ -44,3 +44,11 @@ test('a kept cut reproduces the identical summary message, so the cached prefix 
   const prefix = (messages: readonly Message[]) => JSON.stringify(messages.slice(0, -1));
   assert.equal(prefix(second.request.messages.slice(0, first.request.messages.length + 1)), prefix([...first.request.messages, grown.at(-1)!]));
 });
+
+test('a single user request can exceed the proactive target without being shortened or rejected', () => {
+  const source = user('active-user', 'user supplied evidence '.repeat(7000));
+  const result = prepareContext(contextInput([source]), SCRIPTED_CAPABILITIES, 0,
+    { windowTokens: 120_000, compactAtTokens: 20_000, maxInputBytes: 1_000_000 });
+  assert.ok(result.estimate.tokens > 20_000 && result.estimate.tokens < 120_000);
+  assert.deepEqual(result.request.messages.at(-1), source);
+});

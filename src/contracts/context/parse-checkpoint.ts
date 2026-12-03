@@ -1,6 +1,6 @@
 import { parseJsonObject } from '../messages/json.js';
 import { parseId } from '../identity/ids.js';
-import type { ContextCheckpoint, ContextReport } from './checkpoint.js';
+import type { ContextCheckpoint, ContextReport, IntraTurnCompaction } from './checkpoint.js';
 
 function integer(value: unknown): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error('Invalid context counter'); return value;
@@ -18,5 +18,20 @@ export function parseContextCheckpoint(value: unknown): ContextCheckpoint {
   if (typeof row['excerpt'] !== 'string' || new TextEncoder().encode(row['excerpt']).byteLength > 65536) throw new Error('Invalid context excerpt');
   return Object.freeze({ version: row['version'], conversationId: parseId('conversation', row['conversationId']), runId: parseId('run', row['runId']),
     preserveFromMessageId: parseId('message', row['preserveFromMessageId']), coveredMessages: integer(row['coveredMessages']),
-    sourceDigest: row['sourceDigest'], excerpt: row['excerpt'], report: Object.freeze(report(row['report'])) });
+    sourceDigest: row['sourceDigest'], excerpt: row['excerpt'], report: Object.freeze(report(row['report'])),
+    ...(row['intraTurn'] === undefined ? {} : { intraTurn: intraTurn(row['intraTurn']) }) });
+}
+
+function intraTurn(value: unknown): readonly IntraTurnCompaction[] {
+  if (!Array.isArray(value)) throw new Error('Invalid intra-turn compaction plan');
+  const seen = new Set<string>();
+  return Object.freeze(value.map((entry): IntraTurnCompaction => {
+    if (!Array.isArray(entry) || entry.length !== 2 || (entry[1] !== 'summary' && entry[1] !== 'header')) {
+      throw new Error('Invalid intra-turn compaction entry');
+    }
+    const id = parseId('message', entry[0]);
+    if (seen.has(id)) throw new Error('Duplicate intra-turn compaction entry');
+    seen.add(id);
+    return Object.freeze([id, entry[1]] as const);
+  }));
 }

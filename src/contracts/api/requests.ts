@@ -1,4 +1,5 @@
 import { array, digest, id, literal, object, ref, revision, text, uri } from './schema.js';
+import { RUN_TOKEN_BUDGETS } from '../models/budget-profiles.js';
 
 export const REQUEST_SCHEMAS = {
   CreateConversation: object({ title: { type: 'string', minLength: 1, maxLength: 200 } }, []),
@@ -11,6 +12,7 @@ export const REQUEST_SCHEMAS = {
   }, []),
   StartRun: object({ input: ref('UserInput'), context: ref('ContextSelection'),
     options: object({ effort: { enum: ['low', 'medium', 'high'] }, delegation: { enum: ['off', 'auto'] },
+      tokenBudget: { enum: RUN_TOKEN_BUDGETS },
       clientTools: { type: 'array', maxItems: 8, uniqueItems: true, items: { type: 'string', pattern: '^[a-z][a-z0-9_]{0,31}$' } },
     }, []) }, ['input']),
   ClientToolResult: object({ toolCallId: id, outcome: { enum: ['success', 'error'] }, data: { type: 'object' },

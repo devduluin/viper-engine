@@ -4,7 +4,7 @@ import type { ModelDecision } from '../../contracts/models/decision.js';
 import type { ModelFailure, ModelRequest } from '../../contracts/models/gateway.js';
 import { parseModelDecision } from '../../contracts/models/decision.js';
 import { parseModelUsage } from '../../contracts/models/usage.js';
-import { prepareModelContext } from './prepare-model.js';
+import { closingOutputAllowance, prepareModelContext } from './prepare-model.js';
 import type { StepContext } from './types.js';
 import { RunInterrupted } from '../policies/control.js';
 import { BudgetExceeded } from '../policies/limits.js';
@@ -13,9 +13,9 @@ import { withDiscoveryExchanges } from '../context/transient.js';
 import { isClientToolName } from './client-tools.js';
 import { isMemoryTool } from './memory-definitions.js';
 import { isAgentTool } from './agent-definitions.js';
-import { outputAllowance } from './recovery.js';
 import { coerceArguments } from '../execution/coerce-arguments.js';
 import { askDecision } from './ask-user-step.js';
+import { BUDGET_CLOSING_NOTICE } from './outcome.js';
 
 export type ModelStep =
   | { readonly kind: 'agents'; readonly assistant: AssistantMessage; readonly calls: readonly import('../../contracts/messages/message.js').ToolCall[] }
@@ -58,26 +58,53 @@ export async function requestDecision(context: StepContext): Promise<ModelStep> 
   const { deps, state } = context;
   const stepId = deps.ids.next('step');
   const modelCallId = deps.ids.next('model_call');
-  const prepared = await prepareModelContext(context, stepId, modelCallId);
-  const reservation = context.budget.tokens.reserve(prepared.estimate.tokens, outputAllowance(context));
+  const checkpoint = state.contextCheckpoint;
+  const normal = await prepareModelContext(context, stepId, modelCallId);
+  const closing = context.budget.tokens.shouldClose(normal.estimate.tokens, normal.request.maxOutputTokens, closingOutputAllowance(context));
+  if (closing) {
+    if (checkpoint === undefined) delete state.contextCheckpoint;
+    else state.contextCheckpoint = checkpoint;
+  }
+  const prepared = closing ? await prepareModelContext(context, stepId, modelCallId, true) : normal;
+  return dispatchDecision(context, prepared, closing);
+}
+
+async function dispatchDecision(context: StepContext, prepared: Awaited<ReturnType<typeof prepareModelContext>>, closing: boolean): Promise<ModelStep> {
+  const { stepId, modelCallId } = prepared.request;
+  const reservation = context.budget.tokens.reserve(prepared.estimate.tokens, prepared.request.maxOutputTokens);
   const request = Object.freeze({ ...prepared.request, maxOutputTokens: reservation.output });
   await context.emit({ type: 'model_call_started', stepId, modelCallId,
-    ...(state.contextCheckpoint === undefined ? {} : { contextCheckpoint: state.contextCheckpoint }) });
+    ...(context.state.contextCheckpoint === undefined ? {} : { contextCheckpoint: context.state.contextCheckpoint }) });
   const result = await generate(context, request);
   const limit = context.budget.output('model', result);
   const usage = parseModelUsage(result.usage);
   context.budget.tokens.settle(reservation.reserved, usage);
   await context.emit({ type: 'model_call_finished', modelCallId, ok: result.ok, usage,
     ...(result.ok ? {} : { failureCode: result.error.code, ...(result.error.diagnostic ? { failureDetail: result.error.diagnostic } : {}) }) });
-  const stopped = context.control.check();
-  if (stopped !== undefined) throw new RunInterrupted(stopped);
-  if (limit !== undefined) throw new BudgetExceeded(limit);
+  assertDispatchAllowed(context, limit);
+  if (closing) return closeDecision(context, result);
   context.budget.tokens.assertAvailable();
   if (usage.source === 'provider' && usage.outputTokens !== null && usage.outputTokens > reservation.output) {
     throw new BudgetExceeded('model_output_limit');
   }
   if (!result.ok) return { kind: 'failure', failure: result.error };
   return normalizeDecision(context, result.decision);
+}
+
+function assertDispatchAllowed(context: StepContext, limit: ReturnType<StepContext['budget']['output']>) {
+  const stopped = context.control.check();
+  if (stopped !== undefined) throw new RunInterrupted(stopped);
+  if (limit !== undefined) throw new BudgetExceeded(limit);
+}
+
+function closeDecision(context: StepContext, result: Awaited<ReturnType<typeof generate>>): ModelStep {
+  if (!result.ok || result.decision.kind !== 'final' || result.decision.content.length === 0) {
+    throw new BudgetExceeded('token_limit');
+  }
+  const step = normalizeDecision(context, result.decision);
+  if (step.kind !== 'decision' || step.decision.kind !== 'final') throw new BudgetExceeded('token_limit');
+  return { ...step, assistant: { ...step.assistant,
+    content: [{ type: 'json', data: { viperRunNotice: BUDGET_CLOSING_NOTICE } }, ...step.assistant.content] } };
 }
 
 function normalizeDecision(context: StepContext, value: unknown): ModelStep {

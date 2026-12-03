@@ -7,6 +7,7 @@ import { testScope } from '../../support/agent/setup.js';
 import { SCRIPTED_CAPABILITIES } from '../../support/agent/scripted-model.js';
 import { contextInput, policy, user, assistant } from '../../support/context/history.js';
 import { prefixExcerpt, summarizedPrefix } from '../../../src/agent/context/summary.js';
+import { parseMessage } from '../../../src/contracts/messages/parse-message.js';
 
 test('checkpoint survives JSON roundtrip and reproduces a deterministic bounded view', () => {
   const input = contextInput(); const result = prepareContext(input, SCRIPTED_CAPABILITIES, 0, policy);
@@ -62,4 +63,44 @@ test('invalid serialized checkpoint versions/counters/digests fail validation', 
   for (const invalid of [{ ...checkpoint, version: 3 }, { ...checkpoint, coveredMessages: -1 }, { ...checkpoint, sourceDigest: 'not-a-digest' },
     { ...checkpoint, report: { ...checkpoint.report, approximate: false } }]) assert.throws(() => parseContextCheckpoint(invalid));
   assert.throws(() => prepareContext(input, SCRIPTED_CAPABILITIES, 0, policy, { ...checkpoint, coveredMessages: 999 }), /scope mismatch/);
+});
+
+test('active tool compaction survives a JSON checkpoint and does not restore old output when space returns', () => {
+  const messages = [user('u', 'Current task'), ...[0, 1, 2].flatMap(index => [
+    parseMessage({ id: `call-${index}`, role: 'assistant', content: [], toolCalls: [{ id: `c-${index}`, name: 'read', arguments: {} }] }),
+    parseMessage({ id: `result-${index}`, role: 'tool', toolCallId: `c-${index}`, outcome: 'success',
+      content: [{ type: 'text', text: `row ${index} `.repeat(520) }] }),
+  ])];
+  const input = contextInput(messages);
+  const first = prepareContext(input, SCRIPTED_CAPABILITIES, 0, { ...policy, maxInputBytes: 8500 });
+  assert.ok(first.checkpoint.intraTurn?.length);
+  const saved = parseContextCheckpoint(JSON.parse(JSON.stringify(first.checkpoint)));
+  const appended = user('steering', 'Continue with the already gathered evidence.');
+  const next = prepareContext(contextInput([...messages, appended]), SCRIPTED_CAPABILITIES, 0,
+    { ...policy, maxInputBytes: 24_000 }, saved);
+  assert.deepEqual(next.request.messages.slice(0, first.request.messages.length), first.request.messages);
+  assert.deepEqual(next.request.messages.at(-1), appended);
+  assert.deepEqual(next.checkpoint.intraTurn, first.checkpoint.intraTurn);
+  const invalid = { ...saved, intraTurn: [[messages[0]!.id, 'summary']] as const };
+  assert.throws(() => prepareContext(input, SCRIPTED_CAPABILITIES, 0, policy, invalid), /outside eligible retained work/);
+});
+
+test('a fresh continuation can fit an oversized preceding run without dropping its request or partial answer', () => {
+  const original = user('original', 'Collect findings for the report.');
+  const partial = assistant('partial-answer', 'The first check passed. Verify the final finding next.');
+  const followup = user('followup', 'lanjut');
+  const logs = [0, 1, 2, 3].flatMap(index => [
+    parseMessage({ id: `lookup-${index}`, role: 'assistant', content: [], toolCalls: [{ id: `look-${index}`, name: 'read', arguments: {} }] }),
+    parseMessage({ id: `finding-${index}`, role: 'tool', toolCallId: `look-${index}`, outcome: 'success',
+      content: [{ type: 'text', text: `finding ${index} `.repeat(2200) }] }),
+  ]);
+  const input = contextInput([original, ...logs, partial, followup]);
+  const budget = { ...policy, recentTurns: 6, maxInputBytes: 26_000 };
+  const prepared = prepareContext(input, SCRIPTED_CAPABILITIES, 0, budget);
+  assert.equal(prepared.checkpoint.coveredMessages, 0);
+  assert.ok(prepared.checkpoint.intraTurn?.length);
+  assert.deepEqual(prepared.request.messages.find(message => message.id === original.id), original);
+  assert.deepEqual(prepared.request.messages.slice(-2), [partial, followup]);
+  const replayed = prepareContext(input, SCRIPTED_CAPABILITIES, 0, budget, parseContextCheckpoint(prepared.checkpoint));
+  assert.deepEqual(replayed.request.messages, prepared.request.messages);
 });
