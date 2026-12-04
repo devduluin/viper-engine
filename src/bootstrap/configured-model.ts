@@ -6,6 +6,7 @@ import { createModelGateway, type RunEffortLookup } from './model.js';
 import { createOpenAIModelGateway, parseOpenAIModelConfig } from './openai-model.js';
 import { processDeltas } from '../application/streaming/delta-bus.js';
 import { withDeltaPublishing } from './streaming-model.js';
+import { withOutputFilter, type OutputFilter } from './output-filter.js';
 import type { OpenAIModelConfig } from './openai-model.js';
 
 export interface EngineModel {
@@ -25,8 +26,11 @@ export function parseConfiguredModelConfig(env: Readonly<Record<string, string |
 }
 
 /** `runEffort` (Anthropic): per-run effort from the composer, e.g. runEffortFromDatabase(pool). OpenAI keeps its configured effort. */
-export function createConfiguredModelBinding(config: ConfiguredModel, clock: Clock, runEffort?: RunEffortLookup): EngineModel {
-  const gateway = config.provider === 'anthropic' ? createModelGateway(config, clock, runEffort) : createOpenAIModelGateway(config, clock);
+export function createConfiguredModelBinding(config: ConfiguredModel, clock: Clock, runEffort?: RunEffortLookup,
+  options: { readonly outputFilter?: OutputFilter } = {}): EngineModel {
+  const provider = config.provider === 'anthropic' ? createModelGateway(config, clock, runEffort) : createOpenAIModelGateway(config, clock);
+  // The filter sits inside the delta publisher, so live text and the stored answer are filtered alike.
+  const gateway = options.outputFilter ? withOutputFilter(provider, options.outputFilter) : provider;
   // Live answer text for the SSE stream of the same process (message.delta); never changes run results.
   return Object.freeze({ provider: config.provider, model: config.model, gateway: withDeltaPublishing(gateway, processDeltas, clock) });
 }
