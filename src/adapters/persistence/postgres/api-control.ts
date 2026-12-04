@@ -75,14 +75,15 @@ export class PostgresApiControl extends PostgresApiConnections implements ApiCon
 
   /** `firstMessageId`: the run's prompt, so a client replaying the run's events knows where its own history starts. */
   async getActiveRun(id: ConversationId) {
-    const result = await this.pool.query(`SELECT r.id, r.status, r.revision, (SELECT m.id FROM viper_engine.messages m
-        WHERE m.conversation_id = r.conversation_id AND m.run_id = r.id ORDER BY m.position LIMIT 1) AS first_message_id
-      FROM viper_engine.runs r WHERE r.conversation_id = $1
+    const result = await this.pool.query(`SELECT r.id, r.status, r.revision, m.id AS first_message_id, m.position AS first_message_position
+      FROM viper_engine.runs r LEFT JOIN LATERAL (SELECT id, position FROM viper_engine.messages
+        WHERE conversation_id = r.conversation_id AND run_id = r.id ORDER BY position LIMIT 1) m ON true
+      WHERE r.conversation_id = $1
       AND r.status IN ('queued', 'running', 'waiting_for_input', 'waiting_for_approval', 'waiting_for_agents') ORDER BY r.created_at DESC LIMIT 1`, [id]);
     if (result.rows.length === 0) return undefined;
     const row = asRow(result.rows[0]); const first = row['first_message_id'];
     return { id: text(row, 'id'), status: text(row, 'status'), revision: Number(row['revision']),
-      ...(typeof first === 'string' ? { firstMessageId: first } : {}) };
+      ...(typeof first === 'string' ? { firstMessageId: first, firstMessagePosition: Number(row['first_message_position']) } : {}) };
   }
 
   async saveInstructions(scope: TrustedScope, runId: RunId, messages: readonly Message[]) {

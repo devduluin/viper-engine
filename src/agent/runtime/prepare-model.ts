@@ -51,7 +51,7 @@ export async function prepareModelContext(context: StepContext, stepId: StepId, 
   if (input.context === undefined) return assembleContext(source, deps.model.capabilities, deps.clock.now());
   const budget = closing ? closingContextBudget(input.context, Math.min(context.budget.tokens.remaining, available)) : input.context;
   const prepared = prepareContext(source, deps.model.capabilities, deps.clock.now(), budget,
-    state.contextCheckpoint, input.contextStartMessageId, deps.model.projectObservations);
+    state.contextCheckpoint, input.contextStartMessageId, deps.model.projectObservations, !closing);
   state.contextCheckpoint = prepared.checkpoint;
   return prepared;
 }

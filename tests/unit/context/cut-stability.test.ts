@@ -52,3 +52,20 @@ test('a single user request can exceed the proactive target without being shorte
   assert.ok(result.estimate.tokens > 20_000 && result.estimate.tokens < 120_000);
   assert.deepEqual(result.request.messages.at(-1), source);
 });
+
+test('warm-cache hysteresis avoids starting an index-1 cut mid-run on large-window models for modest growth', () => {
+  const history: Message[] = [...oldHistory(16, 1200), user('active-user', 'Compare architectures')];
+  const policy = { windowTokens: 1_000_000, compactAtTokens: 12_000, maxInputBytes: 4_000_000, maxSummaryBytes: 2048, recentTurns: 2, framingReserveTokens: 512 };
+  const first = prepareContext(contextInput(history), SCRIPTED_CAPABILITIES, 0, policy);
+  assert.equal(first.checkpoint.coveredMessages, 0);
+  assert.ok(first.estimate.tokens < 12_000);
+  const grown = [...history, assistant('step-0', 'Checking docs '.repeat(750))];
+  const grownInput = contextInput(grown);
+  const midRun = prepareContext(grownInput, SCRIPTED_CAPABILITIES, 0, policy, first.checkpoint);
+  assert.ok(midRun.estimate.tokens + grownInput.maxOutputTokens + policy.framingReserveTokens > policy.compactAtTokens,
+    'mid-run crossed soft compactAtTokens + reserved');
+  assert.equal(midRun.checkpoint.coveredMessages, 0, 'keeps warm uncut prefix instead of inserting context- summary at index 1');
+  assert.equal(JSON.stringify(midRun.request.messages.slice(0, first.request.messages.length)), JSON.stringify(first.request.messages));
+  const closing = prepareContext(grownInput, SCRIPTED_CAPABILITIES, 0, policy, first.checkpoint, undefined, undefined, false);
+  assert.ok(closing.checkpoint.coveredMessages > 0, 'closing call still compacts strictly to soft/remaining cap');
+});

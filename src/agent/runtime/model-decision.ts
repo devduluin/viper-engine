@@ -88,20 +88,18 @@ function withRepairedArguments(context: StepContext, decision: ModelDecision): M
 /** Tool search (discovery) or client tools: steps handled outside MCP dispatch. */
 function specialStep(context: StepContext, decision: ModelDecision, assistant: AssistantMessage): ModelStep | undefined {
   if (decision.kind !== 'tool_calls') return undefined;
-  const native = nativeStep(context, decision.calls, assistant);
-  if (native !== undefined) return native;
   if (context.discovery.enabled && decision.calls.some(call => call.name === TOOL_SEARCH_NAME)) {
     if (decision.calls.length !== 1 || decision.calls[0]?.name !== TOOL_SEARCH_NAME) return { kind: 'invalid' };
     return { kind: 'discovery', assistant, call: decision.calls[0] };
   }
   if (decision.calls.some(call => isClientToolName(call.name))) return { kind: 'client', assistant, calls: decision.calls };
-  return undefined;
+  return nativeStep(context, decision.calls, assistant);
 }
 
-/** Engine-native tools (sub-agents, memory): answered by the engine, never dispatched through MCP. */
+/** Pure engine-native batches (sub-agents only, or memory only) bypass MCP; mixed batches run through decision dispatch. */
 function nativeStep(context: StepContext, calls: readonly import('../../contracts/messages/message.js').ToolCall[], assistant: AssistantMessage): ModelStep | undefined {
-  const kind = context.deps.agents !== undefined && calls.some(call => isAgentTool(call.name)) ? 'agents'
-    : calls.some(call => isMemoryTool(call.name)) ? 'memory' : undefined;
+  const kind = context.deps.agents !== undefined && calls.every(call => isAgentTool(call.name)) ? 'agents'
+    : calls.every(call => isMemoryTool(call.name)) ? 'memory' : undefined;
   if (kind === undefined) return undefined;
   context.budget.propose(calls, context.index);
   return { kind, assistant, calls };

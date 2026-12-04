@@ -15,6 +15,7 @@ import { assertMessageHistory } from '../../contracts/messages/history.js';
 import { withDiscoveryExchanges } from './transient.js';
 import { measuredBytes, projectMedia } from './media.js';
 import { compactIntraTurn, intraTurnPlan, replayIntraTurn } from './intra-turn.js';
+import { inheritedHistoryCut } from './inherited-history.js';
 
 interface Selection { readonly request: ModelRequest; readonly covered: number; readonly digest: string; readonly excerpt: string }
 type ProjectObservations = (messages: readonly Message[]) => readonly Message[];
@@ -42,7 +43,9 @@ function candidate(input: ContextInput, full: ModelRequest, historyView: readonl
  * Within a run the previous cut is kept while it still fits, and when it must move it jumps far enough to leave CUT_HEADROOM of the
  * input allowance free, so the following steps do not move it again. Omitted messages stay represented in the summary excerpt.
  */
+// Within an already-cached run, preserve the active prefix cut across modest growth instead of rewriting the full cache.
 const CUT_HEADROOM = 0.15;
+const WARM_CACHE_HYSTERESIS = 0.4;
 // Rewrite a warm prefix in deep batches so most cache runway stays append-only; fall back if recent evidence needs room.
 const PROACTIVE_HEADROOM = 0.72;
 const FALLBACK_PROACTIVE_HEADROOM = 0.4;
@@ -50,6 +53,13 @@ function withHeadroom(budget: ContextBudget, maxOutputTokens: number, headroom =
   const reserved = maxOutputTokens + budget.framingReserveTokens;
   const tokens = reserved + Math.floor(Math.max(0, budget.windowTokens - reserved) * (1 - headroom));
   return { ...budget, windowTokens: Math.max(1, tokens), maxInputBytes: Math.max(1, Math.floor(budget.maxInputBytes * (1 - headroom))) };
+}
+function warmPrefixLimit(hard: ContextBudget, previous: ContextCheckpoint | undefined,
+  preserveWarmPrefix: boolean, maxOutputTokens: number): ContextBudget | undefined {
+  const target = hard.compactAtTokens;
+  if (previous === undefined || !preserveWarmPrefix || target === undefined || target >= hard.windowTokens) return undefined;
+  const usable = Math.max(0, target - maxOutputTokens - hard.framingReserveTokens);
+  return { ...hard, windowTokens: Math.min(hard.windowTokens, target + Math.floor(usable * WARM_CACHE_HYSTERESIS)) };
 }
 interface CutSearch { readonly selectCut: (covered: number) => Selection; readonly full: ModelRequest;
   readonly turns: readonly { readonly start: number }[]; readonly budget: ContextBudget; readonly candidateFits: typeof fits;
@@ -63,12 +73,12 @@ function smallestFit(search: CutSearch, maximum: number, limit: ContextBudget, f
   }
   return best;
 }
-function previousCut(search: CutSearch, maximum: number, previous: ContextCheckpoint | undefined): Selection | undefined {
+function previousCut(search: CutSearch, maximum: number, previous: ContextCheckpoint | undefined, limit: ContextBudget): Selection | undefined {
   const covered = previous?.coveredMessages ?? 0;
   const index = covered > 0 ? search.turns.findIndex(turn => turn.start === covered) : -1;
   if (index < 1 || index > maximum) return undefined;
   const kept = search.selectCut(covered);
-  return search.candidateFits(kept.request, search.budget) ? kept : undefined;
+  return search.candidateFits(kept.request, limit) ? kept : undefined;
 }
 function stableCut(search: CutSearch, maximum: number, deepest: Selection): Selection {
   const roomy = withHeadroom(search.budget, search.full.maxOutputTokens);
@@ -76,8 +86,15 @@ function stableCut(search: CutSearch, maximum: number, deepest: Selection): Sele
   if (jump !== undefined) return smallestFit(search, maximum, roomy, jump);
   return smallestFit(search, maximum, search.budget, deepest);
 }
+function keptSelection(search: CutSearch, maximum: number, previous: ContextCheckpoint | undefined,
+  uncut: Selection, warmBudget: ContextBudget | undefined): Selection | undefined {
+  const limit = maximum >= 1 && warmBudget !== undefined ? warmBudget : search.budget;
+  const resumed = previousCut(search, maximum, previous, limit);
+  if (resumed !== undefined) return resumed;
+  return !previous?.coveredMessages && search.candidateFits(uncut.request, limit) ? uncut : undefined;
+}
 function select(input: ContextInput, original: ModelRequest, preserve: MessageId, budget: ContextBudget, candidateFits: typeof fits,
-  previous: ContextCheckpoint | undefined, aggressive: boolean): Selection | undefined {
+  previous: ContextCheckpoint | undefined, aggressive: boolean, warmBudget?: ContextBudget): Selection | undefined {
   const full = { ...original, messages: replayIntraTurn(previous?.intraTurn)(original.messages) };
   const uncut = { request: full, covered: 0, digest: prefixDigest(input, []), excerpt: '' };
   if (!previous?.coveredMessages && candidateFits(full, budget)) return uncut;
@@ -88,7 +105,7 @@ function select(input: ContextInput, original: ModelRequest, preserve: MessageId
   const historyView = input.history.messages.map(message => byId.get(message.id) ?? message);
   const selectCut = (covered: number) => candidate(input, full, historyView, covered, budget);
   const search = { selectCut, full, turns, budget, candidateFits, aggressive };
-  const kept = previousCut(search, maximum, previous) ?? (candidateFits(full, budget) ? uncut : undefined);
+  const kept = keptSelection(search, maximum, previous, uncut, warmBudget);
   if (kept !== undefined) return kept;
   const protectedStart = turns[protectedIndex]?.start ?? input.history.messages.length;
   return finishSelection(search, maximum, uncut, historyView, protectedStart);
@@ -128,18 +145,34 @@ function projectedFit(projection: ProjectObservations | undefined, contentTypes:
   return { project, fit: (raw: ModelRequest, budget: ContextBudget) => fits(project(raw), budget) };
 }
 
+function initialSelection(input: ContextInput, full: ModelRequest, budget: ContextBudget, preserve: MessageId,
+  proactive: ContextBudget, fit: (raw: ModelRequest, budget: ContextBudget) => boolean, previous?: ContextCheckpoint): Selection | undefined {
+  if (previous !== undefined) return undefined;
+  const cut = inheritedHistoryCut(input.history.messages, preserve, budget);
+  if (cut === 0) return undefined;
+  const first = candidate(input, full, input.history.messages, cut, budget);
+  return fit(first.request, proactive) ? first : undefined;
+}
+function chooseSelection(input: ContextInput, full: ModelRequest, budget: ContextBudget, preserve: MessageId,
+  fit: (raw: ModelRequest, budget: ContextBudget) => boolean, previous: ContextCheckpoint | undefined, preserveWarmPrefix: boolean): Selection {
+  const target = budget.compactAtTokens;
+  const warm = warmPrefixLimit(budget, previous, preserveWarmPrefix, full.maxOutputTokens);
+  const proactive = target === undefined ? budget : { ...budget, windowTokens: target };
+  const initial = initialSelection(input, full, budget, preserve, proactive, fit, previous);
+  const compacted = initial ?? (target === undefined ? undefined : select(input, full, preserve, proactive, fit, previous, false, warm));
+  const selected = compacted ?? select(input, full, preserve, budget, fit, previous, true);
+  if (selected === undefined) throw new BudgetExceeded('context_input_limit');
+  return selected;
+}
+
 /** Recency-first complete turns. Canonical history/ledger are never edited or replaced. */
 export function prepareContext(input: ContextInput, capabilities: ModelCapabilities, now: number, options: Partial<ContextBudget>,
-  previous?: ContextCheckpoint, start?: MessageId, projection?: ProjectObservations) {
+  previous?: ContextCheckpoint, start?: MessageId, projection?: ProjectObservations, preserveWarmPrefix = true) {
   const budget = resolveContextBudget(options); const full = assembleContext(input, capabilities, now);
   if (previous !== undefined) assertContextCheckpoint(input, previous, budget);
   const { project, fit } = projectedFit(projection, capabilities.contentTypes);
   const preserve = anchor(input, previous, start);
-  const target = budget.compactAtTokens;
-  const compacted = target === undefined ? undefined
-    : select(input, full.request, preserve, { ...budget, windowTokens: target }, fit, previous, false);
-  const selected = compacted ?? select(input, full.request, preserve, budget, fit, previous, true);
-  if (selected === undefined) throw new BudgetExceeded('context_input_limit');
+  const selected = chooseSelection(input, full.request, budget, preserve, fit, previous, preserveWarmPrefix);
   const request = Object.freeze(project(selected.request));
   const estimate = estimateContextText(request);
   const intraTurn = intraTurnPlan(selected.request.messages, input.history.messages);

@@ -41,7 +41,8 @@ export interface MessageStore {
   append(scope: TrustedScope, conversationId: ConversationId, input: MessageAppend): Promise<StateResult<{
     readonly revision: number; readonly positions: readonly number[];
   }>>;
-  read(scope: TrustedScope, conversationId: ConversationId, afterPosition: number, limit: number): Promise<StateResult<{
+  /** Descending pages use an exclusive upper bound and return newest first. */
+  read(scope: TrustedScope, conversationId: ConversationId, position: number, limit: number, order?: 'desc'): Promise<StateResult<{
     readonly revision: number; readonly messages: readonly StoredMessage[];
   }>>;
 }

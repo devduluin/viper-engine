@@ -1,7 +1,6 @@
 import type { Message } from '../../contracts/messages/message.js';
 import { rejectAsk } from './ask-user-step.js';
 import type { ModelDecision } from '../../contracts/models/decision.js';
-import { executeCalls } from '../execution/execute-calls.js';
 import type { StepContext } from './model-step.js';
 import { requestDecision } from './model-step.js';
 import { finalAnswerStop } from './outcome.js';
@@ -15,6 +14,7 @@ import { discoverTools } from './discovery.js';
 import { runClientTools } from './client-tools.js';
 import { runMemoryTools } from './memory-tools.js';
 import { appendAgentReports, runAgentTools } from './agent-tools.js';
+import { executeBatchCalls } from './hybrid-tools.js';
 import { limitNotice, recoverModelFailure, settleRecovery, transientRetryWait, unavailableNotice } from './recovery.js';
 import { delay } from '../../shared/async/delay.js';
 
@@ -141,21 +141,7 @@ async function concludeAnswer(context: StepContext, decision: Exclude<ModelDecis
 export async function handleRuntimeDecision(context: StepContext, decision: ModelDecision, priorReports: readonly ToolCallReport[] = []): Promise<RunStop | undefined> {
   const interrupted = context.control.check();
   if (decision.kind !== 'tool_calls') return concludeAnswer(context, decision, interrupted);
-  const { input, deps } = context;
-  const result = await executeCalls(decision.calls, {
-    index: context.index, validator: deps.validator, policy: deps.policy, mcp: deps.mcp,
-    runId: input.runId, emit: context.emit, nextMessageId: () => deps.ids.next('message'),
-    control: context.control, budget: context.budget,
-    ...(deps.beforeToolInvoke === undefined ? {} : { beforeInvoke: deps.beforeToolInvoke }),
-  });
-  context.state.reports.push(...result.reports);
-  await appendRuntimeMessages(context, result.messages);
-  if (result.stopped !== undefined) return guardedStop(result.stopped, context.state.reports);
-  if (result.awaitingApproval) return { status: 'waiting_for_approval', reason: 'approval_required' };
-  if (result.cancelled) return { status: 'cancelled', reason: 'cancelled' };
-  context.budget.correction([...priorReports, ...result.reports]);
-  await context.emit({ type: 'batch_finished' });
-  return undefined;
+  return executeBatchCalls(context, decision.calls, priorReports, (c, m) => appendRuntimeMessages(c, m));
 }
 
 type Step = Awaited<ReturnType<typeof requestDecision>>;

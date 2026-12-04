@@ -32,6 +32,19 @@ test('history pagination cursors are scoped, signed, distinct from events and su
     await request(app, 'GET', `/api/v1/mcp/connections?cursor=${token}`, undefined, { status: 400 });
     await request(app, 'GET', `/api/v1/conversations/${id}?cursor=${token.slice(0, -5)}xxxxx`, undefined, { status: 400 });
     await request(app, 'GET', `/api/v1/conversations/${id}?cursor=${token}`, undefined, { token: 'other', status: 404 });
+    const getHistory = (query: string) => request(app, 'GET', `/api/v1/conversations/${id}?${query}`, undefined,
+      { status: 200, schema: 'ConversationSnapshot' });
+    const recent = await getHistory('history=recent&limit=2');
+    assert.deepEqual((recent['messages'] as readonly { id: string }[]).map(row => row.id), ['page-2', 'page-3']);
+    const previous = await getHistory(`history=before&cursor=${field(recent, 'olderCursor')}`);
+    assert.deepEqual(previous['messages'], page['messages']);
+    const active = await start(app, id, 'paged-activity');
+    const status = await getHistory('history=status');
+    assert.deepEqual(status['messages'], []);
+    assert.equal((status['activeRun'] as { id: string }).id, active['runId']);
+    const appended = await getHistory(`history=after&cursor=${field(recent, 'historyCursor')}`);
+    assert.equal((appended['messages'] as readonly unknown[]).length, 1);
+    assert.deepEqual(appended['activeRun'], status['activeRun']);
   } finally { await app.close(); await restarted.close(); await db.drop(); }
 });
 

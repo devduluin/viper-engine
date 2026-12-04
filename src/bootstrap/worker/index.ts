@@ -17,6 +17,7 @@ import { assertSchemaReady } from '../database.js';
 import { SqliteRunStore } from '../../adapters/persistence/sqlite/run-store.js';
 import { SqliteWorkerControl } from '../../adapters/persistence/sqlite/worker-control.js';
 import { isSqlitePool } from '../database-dialect.js';
+import { cancelHubFor } from '../../shared/async/cancel-hub.js';
 export type { WorkerEvent, WorkerHandle, WorkerStatus } from '../../application/worker/types.js';
 
 export interface EngineWorkerOptions extends Omit<WorkerOptions, 'workerId'> {
@@ -48,6 +49,7 @@ export function createEngineWorker(pool: SqlPool, engineOptions: Omit<ViperEngin
     },
   });
   const host = createWorkerHost({ engine, clock, maintain: limit => control.maintain(limit), classify: workerFailureCode,
+    subscribeWake: onWake => cancelHubFor(pool).subscribeWake(onWake),
     ...(options.onEvent === undefined ? {} : { onEvent: options.onEvent }) },
   { ...options, workerId: options.workerId ?? `worker-${randomUUID()}` });
   return options.schemaCheck === false ? host : guardWorkerSchema(host, () => assertSchemaReady(pool));
