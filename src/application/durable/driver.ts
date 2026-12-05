@@ -100,6 +100,7 @@ export class DurableRunDriver {
       signal: guard.controller.signal, resume: { budget: state.budget, modelCalls: state.modelCalls, reports: state.reports, ...resumeContext(state) },
     }, { ...loopDependencies(runDeps, isolated), policy: { decide: (tool, call) => policy(session, tool, call),
       rejection: (tool, call) => policyRejection(session, tool, call) },
+      ...sharedTokenAccounting(runDeps, scope, claim.runId, isolated),
       beforeToolInvoke: (tool, call) => { guard.assert(); return this.deps.beforeToolInvoke?.(tool, call); },
       ...(this.deps.steeringInputs === undefined ? {} : { steering: { take: () => takeSteering(session) } }),
       ...(wiring.agents === undefined ? {} : { agents: wiring.agents }),
@@ -133,6 +134,12 @@ function loopDependencies(deps: DurableDriverDependencies, isolated: boolean) {
   if (!isolated) return deps;
   const { clientTools: _client, userMemory: _memory, contextEvidence: _evidence, agents: _agents, ...textOnly } = deps;
   return { ...textOnly, askUser: false }; // isolated runs (e.g. titles) never stop to ask
+}
+
+function sharedTokenAccounting(deps: DurableDriverDependencies, scope: ReturnType<typeof scopeFromAuthenticatedIdentity>,
+  runId: RunClaim['runId'], isolated: boolean) {
+  if (isolated || !deps.sharedTaskTokenBudget) return {};
+  return { taskTokens: () => deps.journal.taskTokens?.(scope, runId) ?? Promise.resolve(undefined) };
 }
 
 /**

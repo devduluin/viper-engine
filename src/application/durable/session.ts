@@ -13,6 +13,7 @@ import { createLoopContext } from '../../agent/runtime/context.js';
 import type { DurableState } from './state.js';
 import type { LeaseGuard } from './lease-guard.js';
 import { resumeContext } from './context-state.js';
+import type { TaskTokenCommit } from '../../contracts/state/task-tokens.js';
 
 export class JournalError extends Error {
   constructor(readonly code: string) { super(code); }
@@ -25,7 +26,7 @@ export class DurableSession {
   constructor(readonly claim: RunClaim, readonly scope: TrustedScope, readonly deps: DurableDriverDependencies,
     public checkpoint: RunCheckpoint, readonly state: DurableState, readonly guard: LeaseGuard) {}
 
-  async commit(commands: readonly JournalCommand[] = []): Promise<void> {
+  async commit(commands: readonly JournalCommand[] = [], taskTokens?: TaskTokenCommit): Promise<void> {
     this.guard.assert();
     if (this.context !== undefined) {
       this.state.budget = this.context.budget.exportState();
@@ -34,7 +35,7 @@ export class DurableSession {
     }
     const result = await this.deps.journal.commit(this.scope, this.claim.runId, { lease: this.claim.lease,
       at: this.deps.clock.now(), expectedRevision: this.checkpoint.execution?.revision ?? 0,
-      state: encodeState(this.state), commands });
+      state: encodeState(this.state), commands, ...(taskTokens === undefined ? {} : { taskTokens }) });
     if (!result.ok) throw new JournalError(result.error.code);
     this.checkpoint = result.value;
   }
@@ -80,6 +81,7 @@ export class DurableSession {
     delete this.state.stepId; delete this.state.modelCallId; delete this.state.contextCheckpoint; delete this.state.contextBudget;
     delete this.state.historyWindowFirst;
     delete this.state.toolDiscovery;
+    delete this.state.taskClosing;
     Object.assign(this.state, state);
     if (this.context === undefined) return;
     const previous = this.context;

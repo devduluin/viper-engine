@@ -18,8 +18,8 @@ import { ids } from '../postgres/durable-fixtures.js';
 import { AT, event, other, owner } from '../postgres/fixtures.js';
 import { errorCode, field, newConversation, request, secret, start } from '../postgres/http-fixtures.js';
 
-function http(pool: SqlitePool) {
-  const clock = { now: () => AT };
+function http(pool: SqlitePool, now = () => AT) {
+  const clock = { now };
   const cursors = new SignedApiCursors(secret, clock, 60000);
   const api = new EngineApi({ database: sqliteApiDatabase(pool, clock.now), clock, ids,
     cursors, requestBytes: 262144, eventBytes: 262144,
@@ -28,6 +28,62 @@ function http(pool: SqlitePool) {
   return createHttpServer(api, { requestBytes: 262144, authenticate: async token => token === 'owner' ? owner : other,
     replay: eventReplayFromStore(new SqliteEventReplay(pool, 60, clock.now), cursors, clock, 262144) });
 }
+
+test('SQLite chat loads the latest 30 of 2400 messages, reads older pages and follows a durable append cursor', async () => {
+  const pool = new SqlitePool({ engine: ':memory:' });
+  let now = AT;
+  const app = http(pool, () => now);
+  try {
+    await migrateSqlitePrototype(pool);
+    const id = parseId('conversation', await newConversation(app));
+    const message = (n: number) => parseMessage({ id: `history-${n}`, role: 'user', content: [{ type: 'text', text: String(n) }] });
+    const store = new SqliteMessageStore(pool);
+    assert.ok((await store.append(owner, id, { expectedRevision: 1, at: AT,
+      messages: Array.from({ length: 2400 }, (_, i) => message(i + 1)) })).ok);
+    const url = `/api/v1/conversations/${id}`;
+    const get = (query: string) => request(app, 'GET', `${url}?${query}`, undefined, { status: 200, schema: 'ConversationSnapshot' });
+    const recent = await get('history=recent');
+    assert.deepEqual(recent['messages'], Array.from({ length: 30 }, (_, i) => message(i + 2371)));
+    const before = field(recent, 'olderCursor');
+    const after = field(recent, 'historyCursor');
+    now += 120_000; // Remains valid beyond the ordinary cursor lifetime.
+    assert.deepEqual((await get(`history=before&cursor=${before}`))['messages'], Array.from({ length: 30 }, (_, i) => message(i + 2341)));
+    assert.deepEqual((await get('history=status'))['messages'], []);
+    assert.ok((await store.append(owner, id, { expectedRevision: 2, at: now, messages: [message(2401), message(2402)] })).ok);
+    const appended = await get(`history=after&limit=1&cursor=${after}`);
+    assert.deepEqual(appended['messages'], [message(2401)]);
+    assert.deepEqual((await get(`history=after&cursor=${field(appended, 'nextCursor')}`))['messages'], [message(2402)]);
+    assert.deepEqual((await get('limit=1'))['messages'], [message(1)]);
+    assert.equal(errorCode(await request(app, 'GET', `${url}?history=after&cursor=${before}`, undefined, { status: 400 })), 'INVALID_CURSOR');
+    const otherUrl = `/api/v1/conversations/${await newConversation(app)}`;
+    assert.equal(errorCode(await request(app, 'GET', `${otherUrl}?history=before&cursor=${before}`, undefined, { status: 400 })), 'INVALID_CURSOR');
+    await request(app, 'GET', `${url}?history=status`, undefined, { status: 404, token: 'other' });
+  } finally { await app.close(); await pool.end(); }
+});
+
+test('SQLite paged chat leaves active-run output to replay and makes it available after terminal transition', async () => {
+  const pool = new SqlitePool({ engine: ':memory:' });
+  const app = http(pool);
+  try {
+    await migrateSqlitePrototype(pool);
+    const id = parseId('conversation', await newConversation(app));
+    const url = `/api/v1/conversations/${id}`;
+    const get = (query: string) => request(app, 'GET', `${url}?${query}`, undefined, { status: 200, schema: 'ConversationSnapshot' });
+    const before = field(await get('history=recent'), 'historyCursor');
+    const runId = parseId('run', (await start(app, id))['runId']);
+    const reply = parseMessage({ id: 'latest-answer', role: 'assistant', content: [{ type: 'text', text: 'Ready' }] });
+    assert.ok((await new SqliteMessageStore(pool).append(owner, id, { runId, at: AT, expectedRevision: 2, messages: [reply] })).ok);
+    const recent = await get('history=recent');
+    assert.equal((recent['messages'] as readonly unknown[]).length, 1);
+    assert.deepEqual((await get(`history=after&cursor=${before}`))['messages'], recent['messages']);
+    assert.deepEqual((await get('history=status'))['activeRun'], recent['activeRun']);
+    assert.ok((await new SqliteRunStore(pool, () => AT).transition(owner, runId,
+      { to: 'cancelled', expectedRevision: 1, at: AT, events: [event('run.cancelled')] })).ok);
+    const page = await get(`history=after&cursor=${field(recent, 'historyCursor')}`);
+    assert.equal(page['activeRun'], undefined);
+    assert.deepEqual(page['messages'], [reply]);
+  } finally { await app.close(); await pool.end(); }
+});
 
 test('SQLite HTTP creates and replays a run, pages conversations, and hides another owner', async () => {
   const pool = new SqlitePool({ engine: ':memory:' });

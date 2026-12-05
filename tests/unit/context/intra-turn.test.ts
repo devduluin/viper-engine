@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compactIntraTurn } from '../../../src/agent/context/intra-turn.js';
+import { bucketedCount, compactIntraTurn, intraTurnPlan, replayIntraTurn } from '../../../src/agent/context/intra-turn.js';
+import type { IntraTurnCompaction } from '../../../src/contracts/context/checkpoint.js';
 import { clipHead, clipTail, extractKeyFacts } from '../../../src/agent/context/key-facts.js';
 import type { ContextBudget } from '../../../src/contracts/context/budget.js';
 import type { MessageId } from '../../../src/contracts/identity/ids.js';
@@ -48,17 +49,17 @@ test('clipping never splits a surrogate pair', () => {
 
 test('final stage falls back to the header-only form viper-pro parses when key facts still do not fit', () => {
   const big = Array.from({ length: 300 }, (_, i) => `line ${1000 + i} ERROR detail .viper/tmp/f${i}.txt`).join('\n');
-  const messages = [user('u', 'go'), ...step('t1', 'os__python_execute', big), ...step('t2', 'os__python_execute', big), call('end', 'noop')];
+  const archive = '.viper/tmp/mcp-output-123-a1b2.txt';
+  const messages = [user('u', 'go'), ...step('t1', 'os__python_execute', `${big}\nFull output saved at ${archive}`),
+    ...step('t2', 'os__python_execute', big), call('end', 'noop')];
   const keyFacts = compactIntraTurn(request(messages), ids(messages), budget, () => false);
   assert.equal(keyFacts, undefined);
   const limit = (candidate: ModelRequest) => size(candidate) < 900;
   const out = compactIntraTurn(request(messages), ids(messages), budget, limit);
   assert.ok(out !== undefined);
-  for (const id of ['t1', 't2']) {
-    const text = textOf(out, id);
-    assert.match(text, HEADER_RE);
-    assert.equal(text, text.match(HEADER_RE)![0], 'header only');
-  }
+  assert.match(textOf(out, 't1'), HEADER_RE);
+  assert.ok(textOf(out, 't1').endsWith(`Full output: ${archive}`));
+  assert.equal(textOf(out, 't2'), textOf(out, 't2').match(HEADER_RE)![0], 'header only without an archive');
   assert.deepEqual(compactIntraTurn(request(messages), ids(messages), budget, limit), out, 'deterministic');
 });
 
@@ -70,6 +71,75 @@ test('skill_read protection is prefix-stable: a ninth read never un-protects an 
   const out = compactIntraTurn(request(nine), ids(nine), budget, candidate => size(candidate) < full - 1000);
   assert.match(textOf(out, 's1'), /^# SKILL 1/, 'earliest skill read stays protected');
   assert.match(textOf(out, 's9'), HEADER_RE, 'the read beyond the protected prefix compacts like a normal output');
+});
+
+test('bucketedCount rounds the minimal count up to the bucket edge, keeps the newest outputs and is a no-op without a window', () => {
+  const sizes = [30, 30, 30, 30, 30, 30, 30, 30];
+  assert.equal(bucketedCount(sizes, 1, 100), 3, 'outputs 1-3 end inside the first 100-byte bucket');
+  assert.equal(bucketedCount(sizes, 3, 100), 3);
+  assert.equal(bucketedCount(sizes, 4, 100), 6, 'next bucket ends at 200 bytes');
+  assert.equal(bucketedCount(sizes, 1, 10_000), 6, 'the two newest outputs are not pulled in by rounding');
+  assert.equal(bucketedCount(sizes, 7, 10_000), 7, 'the minimal fit itself is never reduced');
+  assert.equal(bucketedCount(sizes, 2, 0), 2);
+});
+
+test('a growing turn rewrites the cached prefix once per bucket, not on every request', () => {
+  // Realistic ratio: bucket (10% of the window = 12 KB) holds ~6-10 outputs, like 80 KB vs 5-12 KB outputs in production.
+  const window = { windowTokens: 30_000 } as unknown as ContextBudget;
+  const limit = 20_000;
+  const fits = (candidate: ModelRequest) => size(candidate) < limit;
+  const messages: Message[] = [user('u', 'go')];
+  let previous: readonly Message[] | undefined;
+  let saved: readonly IntraTurnCompaction[] = [];
+  let rewrites = 0;
+  let compactions = 0;
+  for (let i = 0; i < 30; i++) {
+    messages.push(...step(`t${i}`, 'os__python_execute', `${i} `.repeat(600)));
+    const req = request(replayIntraTurn(saved)(messages));
+    const out = fits(req) ? req : compactIntraTurn(req, ids(messages), window, fits);
+    assert.ok(out !== undefined);
+    if (saved.length > 0 || out !== req) compactions += 1;
+    if (previous !== undefined) {
+      const changed = previous.findIndex((message, index) => JSON.stringify(message) !== JSON.stringify(out.messages[index]));
+      if (changed !== -1) rewrites += 1;
+    }
+    previous = out.messages;
+    saved = intraTurnPlan(previous, messages);
+  }
+  assert.ok(compactions >= 15, `compaction must be active (got ${compactions})`);
+  assert.ok(rewrites <= Math.ceil(compactions / 4), `prefix rewritten ${rewrites} times over ${compactions} compacted requests`);
+});
+
+test('rounding is discarded when it expands a deduplicated observation past the input limit', () => {
+  const duplicate = 'data row '.repeat(640) + '\nERROR ' + 'detail '.repeat(25) + '\nWARNING ' + 'note '.repeat(25);
+  const messages = [user('u', 'check'), ...['unique '.repeat(3100), 'x'.repeat(125), 'y'.repeat(125), duplicate, duplicate,
+    'different '.repeat(600), 'ok'].flatMap((text, index) => step(`t${index}`, 'read', text))];
+  const original = request(messages);
+  const projectedSize = (candidate: ModelRequest) => {
+    const seen = new Set<string>();
+    return size(request(candidate.messages.map(message => {
+      const block = message.content[0];
+      if (message.role !== 'tool' || block?.type !== 'text' || HEADER_RE.test(block.text)) return message;
+      if (seen.has(block.text)) return { ...message, content: [{ type: 'text', text: 'same earlier result '.repeat(9) }] };
+      seen.add(block.text);
+      return message;
+    })));
+  };
+  const smallBucket = { windowTokens: 1000 } as ContextBudget;
+  const reference = compactIntraTurn(original, ids(messages), smallBucket, candidate => HEADER_RE.test(textOf(candidate, 't0')))!;
+  const limit = projectedSize(reference);
+  const widerBucket = { windowTokens: 112000 } as ContextBudget;
+  const result = compactIntraTurn(original, ids(messages), widerBucket, candidate => projectedSize(candidate) <= limit);
+  assert.ok(result);
+  assert.ok(projectedSize(result) <= limit);
+  assert.equal(textOf(result, 't3'), duplicate, 'the first copy stays available to later identical results');
+});
+
+test('fitting preserves the newest unread tool batch when older results can make room', () => {
+  const messages = [user('u', 'check'), ...step('old', 'read', 'old '.repeat(1800)), ...step('latest', 'read', 'new '.repeat(2200))];
+  const output = compactIntraTurn(request(messages), ids(messages), budget, candidate => size(candidate) < 11_000);
+  assert.match(textOf(output, 'old'), HEADER_RE);
+  assert.equal(textOf(output, 'latest'), 'new '.repeat(2200));
 });
 
 test('stage 3 only compacts a skill_read output when that makes it smaller', () => {

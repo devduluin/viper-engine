@@ -16,6 +16,7 @@ export interface WorkerDependencies {
   readonly maintain: (limit: number) => Promise<number>;
   readonly classify: (error: unknown) => WorkerFailureCode;
   readonly onEvent?: (event: WorkerEvent) => void | Promise<void>;
+  readonly subscribeWake?: (onWake: () => void) => () => void;
 }
 export interface WorkerStatus {
   readonly phase: 'idle' | 'running' | 'stopping' | 'stopped' | 'failed';

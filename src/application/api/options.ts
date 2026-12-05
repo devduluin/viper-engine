@@ -1,4 +1,5 @@
 import type { Clock, IdGenerator } from '../../contracts/identity/ports.js';
+import type { RunId } from '../../contracts/identity/ids.js';
 import type { TrustedScope } from '../../contracts/identity/scope.js';
 import type { JsonObject } from '../../contracts/messages/json.js';
 import type { Message } from '../../contracts/messages/message.js';
@@ -20,4 +21,5 @@ export interface ApiOptions {
   /** Rendezvous for client tool answers; default: this process's broker. */
   readonly clientTools?: import('../streaming/client-tools.js').ClientToolBroker;
   readonly titleConversation?: (scope: TrustedScope, exchange: { readonly question: string; readonly answer: string }) => Promise<string>;
+  readonly onCancelRun?: (runId: RunId) => void;
 }

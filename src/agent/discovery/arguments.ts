@@ -1,4 +1,6 @@
-import type { JsonObject } from '../../contracts/messages/json.js';
+import type { JsonObject, JsonValue } from '../../contracts/messages/json.js';
+
+export const MAX_SEARCH_QUERIES = 3;
 
 export function searchArguments(args: JsonObject): { query: string; alternatives: readonly string[]; source?: string } | undefined {
   const query = args['query']; const source = args['source'];
@@ -8,6 +10,21 @@ export function searchArguments(args: JsonObject): { query: string; alternatives
   const alternatives = alternateQueries(args['alternatives']);
   if (alternatives === undefined) return undefined;
   return { query, alternatives, ...(source === undefined ? {} : { source }) };
+}
+
+export function searchQueries(args: JsonObject, batchSearch: boolean): readonly NonNullable<ReturnType<typeof searchArguments>>[] | undefined {
+  const batch = args['queries'];
+  if (batch === undefined) {
+    const single = searchArguments(args);
+    return single === undefined ? undefined : [single];
+  }
+  if (!batchSearch || Object.keys(args).length !== 1 || !Array.isArray(batch) || batch.length < 1 || batch.length > MAX_SEARCH_QUERIES) return undefined;
+  const parsed = batch.map((item: JsonValue) => isQueryObject(item) ? searchArguments(item) : undefined);
+  return parsed.every(item => item !== undefined) ? parsed : undefined;
+}
+
+function isQueryObject(value: JsonValue): value is JsonObject {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function alternateQueries(raw: unknown): readonly string[] | undefined {

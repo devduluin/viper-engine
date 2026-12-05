@@ -1,10 +1,14 @@
 import type { ConversationId, RunId, MessageId } from '../identity/ids.js';
 
+export type IntraTurnCompaction = readonly [MessageId, 'summary' | 'header'];
+
 /** A bounded view of immutable history, never a replacement for execution/approval evidence. */
 export interface ContextCheckpoint {
   readonly version: 1 | 2; readonly conversationId: ConversationId; readonly runId: RunId;
   readonly preserveFromMessageId: MessageId; readonly coveredMessages: number;
   readonly sourceDigest: string; readonly excerpt: string;
+  /** Rendering decisions for active-turn messages. The original history remains authoritative. */
+  readonly intraTurn?: readonly IntraTurnCompaction[];
   readonly report: ContextReport;
 }
 export interface ContextReport {

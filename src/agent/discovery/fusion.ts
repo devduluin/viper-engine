@@ -15,3 +15,17 @@ export function searchAlternatives(documents: readonly SearchDocument[], query: 
     || (left.tool.name < right.tool.name ? -1 : left.tool.name > right.tool.name ? 1 : 0))
     .slice(0, limit).map(([document]) => document);
 }
+
+/** Give each capability a chance before filling the shared limit with lower-ranked results. */
+export function interleaveSearchMatches(results: readonly (readonly SearchDocument[])[], limit: number): SearchDocument[] {
+  const matches = new Map<string, SearchDocument>();
+  for (let rank = 0; rank < limit; rank++) {
+    for (const rows of results) {
+      const match = rows[rank];
+      if (match === undefined) continue;
+      matches.set(match.tool.name, match);
+      if (matches.size === limit) return [...matches.values()];
+    }
+  }
+  return [...matches.values()];
+}

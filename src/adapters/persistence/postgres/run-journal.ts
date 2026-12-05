@@ -13,18 +13,24 @@ import { asRow, integer, ownerColumns } from './rows.js';
 import { PostgresCheckpointReader } from './checkpoint-reader.js';
 import type { SqlPool } from './sql-client.js';
 import { withTransaction } from './sql-client.js';
+import { lockTaskTokens, taskTokenConflict, taskTokenUsage } from './task-tokens.js';
 
 class CommitConflict extends Error {
   constructor(readonly conflict: StateConflict) { super(conflict.code); }
 }
 
 export class PostgresRunJournal implements RunJournal {
-  constructor(private readonly pool: SqlPool, private readonly historyLimit?: number) {}
+  constructor(private readonly pool: SqlPool, private readonly historyLimit?: number, private readonly sharedTokens = false) {}
+
+  taskTokens(scope: TrustedScope, runId: RunId) {
+    return this.sharedTokens ? taskTokenUsage(this.pool, scope, runId, 'postgres') : Promise.resolve(undefined);
+  }
 
   async commit(scope: TrustedScope, runId: RunId, input: Parameters<RunJournal['commit']>[2]): Promise<StateResult<RunCheckpoint>> {
     const state = parseJsonObject(input.state);
     try {
       return await withTransaction(this.pool, async tx => {
+        if (input.taskTokens !== undefined) await lockTaskTokens(tx, scope, runId);
         const locked = await lockRun(tx, scope, runId);
         if (!locked.ok) return stateConflict<RunCheckpoint>(locked.error);
         const run = locked.value.record;
@@ -35,6 +41,8 @@ export class PostgresRunJournal implements RunJournal {
         const current = await tx.query('SELECT revision FROM viper_engine.runtime_checkpoints WHERE run_id = $1', [runId]);
         const revision = current.rows[0] === undefined ? 0 : integer(asRow(current.rows[0]), 'revision');
         if (revision !== input.expectedRevision) throw new CommitConflict({ code: 'revision_conflict', message: 'Execution checkpoint changed', currentRevision: revision });
+        const blocked = await taskTokenConflict(tx, scope, runId, state, input.taskTokens, 'postgres');
+        if (blocked !== undefined) throw new CommitConflict(blocked);
         const pool = transactionPool(tx);
         for (const command of input.commands) {
           const result = await applyCommand({ pool, scope, runId, conversationId: run.conversationId, lease: input.lease, at: input.at }, command);

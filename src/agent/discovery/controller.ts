@@ -9,21 +9,29 @@ import type { ToolDiscoveryState, DiscoveryExchange } from '../../contracts/disc
 import type { RuntimeTool, ToolIndex } from '../execution/tool-catalog.js';
 import { createFingerprint } from '../../shared/fingerprints/fingerprint.js';
 import { discoveryCatalog, schemaTokens } from './catalog.js';
-import { searchAlternatives } from './fusion.js';
+import { interleaveSearchMatches, searchAlternatives } from './fusion.js';
 import { searchDefinition } from './definition.js';
-import { searchArguments } from './arguments.js';
+import { searchQueries } from './arguments.js';
+
+function newDiscoveryState(config: ToolDiscoveryConfig, ownerKey: string, runId: RunId,
+  catalog: ReturnType<typeof discoveryCatalog>): ToolDiscoveryState {
+  const { batchSearch, ...settings } = config;
+  const enabled = settings.mode === 'on' || (settings.mode === 'auto' && (catalog.documents.length > settings.eagerMaxCount
+    || schemaTokens(catalog.index.modelTools) > settings.eagerMaxTokens));
+  return { version: 1, ownerKey, runId, settings, enabled, searches: 0, active: [], exchanges: [],
+    sources: catalog.sources, batchSearch: batchSearch === true };
+}
 
 export class ToolDiscovery {
   private readonly catalog: ReturnType<typeof discoveryCatalog>;
   private state: ToolDiscoveryState;
   readonly index: ToolIndex;
   constructor(tools: readonly RuntimeTool[], scope: TrustedScope, runId: RunId, config?: Partial<ToolDiscoveryConfig>, saved?: ToolDiscoveryState) {
-    const settings = saved === undefined ? resolveToolDiscovery(config) : parseToolDiscoveryState(saved).settings;
+    const restored = saved === undefined ? undefined : parseToolDiscoveryState(saved);
+    const settings = restored?.settings ?? resolveToolDiscovery(config);
     this.catalog = discoveryCatalog(tools, scope, settings.catalogMaxTools);
     const ownerKey = createFingerprint({ actor: scope.actorId, app: scope.appId, tenant: scope.tenantId ?? null }, { domain: 'tool.discovery.owner', version: '1' });
-    const enabled = settings.mode === 'on' || (settings.mode === 'auto' && (tools.length > settings.eagerMaxCount
-      || schemaTokens(this.catalog.index.modelTools) > settings.eagerMaxTokens));
-    this.state = saved === undefined ? { version: 1, ownerKey, runId, settings, enabled, searches: 0, active: [], exchanges: [] } : parseToolDiscoveryState(saved);
+    this.state = restored ?? newDiscoveryState(settings, ownerKey, runId, this.catalog);
     if (this.state.ownerKey !== ownerKey || this.state.runId !== runId) throw new Error('Discovery checkpoint scope mismatch');
     this.state = { ...this.state, active: this.state.active.filter(item => this.catalog.key(item.alias) === item.key) };
     const current = this;
@@ -38,7 +46,9 @@ export class ToolDiscovery {
   }
   private modelTools() {
     const all = this.catalog.index.modelTools;
-    return !this.enabled ? all : Object.freeze([searchDefinition(this.catalog.sources),
+    // Pin the initial catalog source summary across approval/input resumes so external server changes do not break tools[0] cache.
+    const sources = this.state.sources ?? this.catalog.sources;
+    return !this.enabled ? all : Object.freeze([searchDefinition(sources, this.state.batchSearch),
       ...all.filter(tool => this.pinned(tool.name) || this.state.active.some(item => item.alias === tool.name))]);
   }
   private pinned(alias: string): boolean {
@@ -57,14 +67,21 @@ export class ToolDiscovery {
   search(args: JsonObject): JsonObject {
     if (this.state.searches >= this.state.settings.maxSearchCalls) return { code: 'search_limit', loaded: [], matches: [] };
     this.state = { ...this.state, searches: this.state.searches + 1 };
-    const input = searchArguments(args);
-    if (input === undefined) return { code: 'invalid_query', loaded: [], matches: [] };
-    const matches = searchAlternatives(this.catalog.documents, input.query, input.alternatives, input.source, this.state.settings.searchTopK);
+    const queries = searchQueries(args, this.state.batchSearch === true);
+    if (queries === undefined) return { code: 'invalid_query', loaded: [], matches: [] };
+    const limit = this.state.settings.searchTopK;
+    const documents = queries.length === 1 ? this.catalog.documents : this.unloadedDocuments();
+    const results = queries.map(input => searchAlternatives(documents, input.query, input.alternatives, input.source, limit));
+    const matches = interleaveSearchMatches(results, limit);
     const skipped = this.activate(matches.map(hit => hit.tool.name));
     const usable = matches.some(hit => this.state.active.some(item => item.alias === hit.tool.name));
     return parseJsonObject({ code: matches.length === 0 ? 'no_matches' : usable ? 'ok' : 'active_schema_budget',
       matches: matches.map(hit => ({ name: hit.tool.name, source: hit.source, description: (hit.tool.description ?? '').slice(0, 240) })),
       loaded: this.state.active.map(item => item.alias), skipped, availableSources: this.catalog.sources });
+  }
+  private unloadedDocuments() {
+    const loaded = new Set(this.state.active.map(item => item.alias));
+    return this.catalog.documents.filter(item => !this.pinned(item.tool.name) && !loaded.has(item.tool.name));
   }
   private activate(names: readonly string[]): string[] {
     const active = [...this.state.active]; const skipped: string[] = [];

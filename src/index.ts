@@ -92,7 +92,7 @@ export { parseDatabaseConfig } from './bootstrap/database-config.js';
 export type { DatabaseConfig } from './bootstrap/database-config.js';
 export { parseToolDiscoveryConfig } from './bootstrap/tool-discovery-config.js';
 export { parseBudgetProfiles } from './bootstrap/budget-profiles.js';
-export { DEFAULT_BUDGET_PROFILES, validateBudgetProfiles } from './contracts/models/budget-profiles.js';
+export { AUTO_RUN_TOKEN_CEILING, DEFAULT_BUDGET_PROFILES, validateBudgetProfiles } from './contracts/models/budget-profiles.js';
 export type { BudgetProfiles, ModeBudget, BudgetMode } from './contracts/models/budget-profiles.js';
 export { DEFAULT_TOOL_DISCOVERY, resolveToolDiscovery } from './contracts/discovery/config.js';
 export type { ToolDiscoveryConfig } from './contracts/discovery/config.js';

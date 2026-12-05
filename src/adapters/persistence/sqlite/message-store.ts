@@ -88,14 +88,15 @@ export class SqliteMessageStore implements MessageStore {
     });
   }
 
-  async read(scope: TrustedScope, id: ConversationId, afterPosition: number, limit: number): ReturnType<MessageStore['read']> {
-    if (!Number.isSafeInteger(afterPosition) || afterPosition < 0) throw new RangeError('Invalid message cursor');
+  async read(scope: TrustedScope, id: ConversationId, position: number, limit: number, order?: 'desc'): ReturnType<MessageStore['read']> {
+    if (!Number.isSafeInteger(position) || position < 0) throw new RangeError('Invalid message cursor');
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000) throw new RangeError('Invalid message page size');
     return withSnapshot(this.pool, async tx => {
       const counts = await conversationCounts(tx, scope, id);
       if (counts === undefined) return stateConflict(NOT_FOUND);
+      const bounds = order === 'desc' ? 'position < ? ORDER BY position DESC' : 'position > ? ORDER BY position ASC';
       const result = await tx.query(`SELECT * FROM viper_engine.messages
-        WHERE conversation_id = ? AND position > ? ORDER BY position LIMIT ?`, [id, afterPosition, limit]);
+        WHERE conversation_id = ? AND ${bounds} LIMIT ?`, [id, position, limit]);
       const messages = result.rows.map(decodeMessage);
       return stateOk(Object.freeze({ revision: counts.revision, messages: Object.freeze(messages) }));
     });

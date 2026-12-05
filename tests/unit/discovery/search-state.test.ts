@@ -51,3 +51,66 @@ test('3000 distractors stay outside model context while an exact workflow match 
   assert.deepEqual(subject.search({ query: 'journal', source: 'margin' })['loaded'], ['margin__journal']);
   assert.equal(subject.index.modelTools.length, 2);
 });
+test('saved discovery keeps search_tools schema byte-identical when unpinned sources change after resume', () => {
+  const initial = [runtimeTool('os__read'), runtimeTool('ext__search')];
+  const first = new ToolDiscovery(initial, context.scope, context.runId, { mode: 'on' });
+  const before = first.index.modelTools[0];
+  const resumed = new ToolDiscovery([runtimeTool('os__read')], context.scope, context.runId, { mode: 'on' }, first.snapshot());
+  assert.deepEqual(resumed.index.modelTools[0], before);
+});
+
+test('batch discovery exposes one schema and activates the highest-ranked tool per capability first', () => {
+  const tools = [...catalog, runtimeTool('workin__payroll_report'), runtimeTool('workin__payroll_summary')];
+  const config = { mode: 'on', searchTopK: 2, maxSearchCalls: 1, batchSearch: true } as const;
+  const subject = new ToolDiscovery(tools, context.scope, context.runId, config);
+  assert.equal(subject.index.modelTools.length, 1);
+  assert.ok(JSON.stringify(subject.index.modelTools[0]).includes('"queries"'));
+  const result = subject.search({ queries: [
+    { query: 'penggajian', alternatives: ['payroll'], source: 'workin' },
+    { query: 'journal', source: 'margin' },
+  ] });
+  assert.ok((result['loaded'] as string[]).some(name => name.startsWith('workin__payroll')));
+  assert.ok((result['loaded'] as string[]).includes('margin__journal'));
+  assert.equal(subject.index.modelTools.length, 3);
+  assert.equal(subject.snapshot().searches, 1);
+  assert.equal(subject.snapshot().batchSearch, true);
+  assert.equal(Object.hasOwn(subject.snapshot().settings, 'batchSearch'), false, 'keep settings readable after rollback');
+  assert.equal(subject.search({ query: 'attendance' })['code'], 'search_limit');
+  const restored = new ToolDiscovery(tools, context.scope, context.runId, undefined, subject.snapshot());
+  assert.deepEqual(restored.index.modelTools, subject.index.modelTools);
+});
+
+test('batch discovery rejects mixed and malformed requests without activating part of the batch', () => {
+  const subject = new ToolDiscovery(catalog, context.scope, context.runId, { mode: 'on', batchSearch: true });
+  for (const args of [
+    { query: 'journal', queries: [{ query: 'payroll' }] },
+    { queries: [{ query: 'payroll' }, { query: '' }] },
+    { queries: [null] },
+    { queries: [{ query: 'a' }, { query: 'b' }, { query: 'c' }, { query: 'd' }] },
+  ] as const) assert.equal(subject.search(args)['code'], 'invalid_query');
+  assert.equal(subject.snapshot().searches, 4);
+  assert.deepEqual(subject.snapshot().active, []);
+  const limited = new ToolDiscovery(catalog, context.scope, context.runId, { mode: 'on', batchSearch: true, activeMaxTokens: 1 });
+  assert.deepEqual(limited.search({ queries: [{ query: 'payroll' }, { query: 'journal' }] })['skipped'],
+    ['workin__payroll', 'margin__journal']);
+});
+
+test('enabling batch search for new runs keeps the old checkpoint schema and arguments intact', () => {
+  const legacy = new ToolDiscovery(catalog, context.scope, context.runId, { mode: 'on' });
+  const before = legacy.index.modelTools[0];
+  const resumed = new ToolDiscovery(catalog, context.scope, context.runId, { mode: 'on', batchSearch: true }, legacy.snapshot());
+  assert.deepEqual(resumed.index.modelTools[0], before);
+  assert.equal(resumed.search({ queries: [{ query: 'journal' }] })['code'], 'invalid_query');
+  assert.deepEqual(resumed.search({ query: 'journal' })['loaded'], ['margin__journal']);
+});
+
+test('a batch prioritizes missing schemas over tools that are already pinned or loaded', () => {
+  const tools = [...catalog, runtimeTool('workin__payroll_report'), runtimeTool('workin__payroll_summary')];
+  const subject = new ToolDiscovery(tools, context.scope, context.runId,
+    { mode: 'on', searchTopK: 2, batchSearch: true, pinned: ['workin__payroll'] });
+  subject.index.find('workin__payroll_report');
+  const result = subject.search({ queries: [{ query: 'payroll' }, { query: 'journal' }] });
+  assert.deepEqual((result['matches'] as { name: string }[]).map(hit => hit.name),
+    ['workin__payroll_summary', 'margin__journal']);
+  assert.deepEqual(result['loaded'], ['workin__payroll_report', 'workin__payroll_summary', 'margin__journal']);
+});

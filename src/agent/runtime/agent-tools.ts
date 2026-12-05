@@ -18,15 +18,20 @@ interface Outcome { readonly ok: boolean; readonly data: JsonObject; readonly op
  * Runs native sub-agent calls (PLAN-SUBAGENTS §5) and journals the assistant message with its results together.
  * A wait on running sub-agents parks the run: it stops as waiting_for_agents and the database wakes it later.
  */
+export async function runAgentCall(context: StepContext, call: ToolCall): Promise<{ readonly message: Message; readonly open: number }> {
+  const outcome = await invoke(context, call);
+  const limit = context.budget.output('tool', outcome);
+  if (limit !== undefined) throw new BudgetExceeded(limit);
+  return { message: toolResult(context, call, outcome), open: outcome.open ?? 0 };
+}
+
 export async function runAgentTools(context: StepContext, assistant: AssistantMessage, calls: readonly ToolCall[]): Promise<RunStop | undefined> {
   const results: Message[] = [];
   let open = 0;
   for (const call of calls) {
-    const outcome = await invoke(context, call);
-    open += outcome.open ?? 0;
-    const limit = context.budget.output('tool', outcome);
-    if (limit !== undefined) throw new BudgetExceeded(limit);
-    results.push(toolResult(context, call, outcome));
+    const settled = await runAgentCall(context, call);
+    open += settled.open;
+    results.push(settled.message);
   }
   const messages = [assistant, ...results];
   context.state.history.push(...messages); context.state.appended.push(...messages);

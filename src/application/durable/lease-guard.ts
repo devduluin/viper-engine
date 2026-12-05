@@ -12,6 +12,7 @@ export class LeaseGuard {
   private pending: Promise<void> | undefined;
   private closed = false;
   private lost = false;
+  private unsubscribeCancel: (() => void) | undefined;
   cancelled = false;
   private readonly onStop = () => { this.lost = true; this.controller.abort(); };
 
@@ -22,7 +23,12 @@ export class LeaseGuard {
     if (shutdown?.aborted) this.onStop();
   }
 
-  start(): void { this.schedule(); }
+  start(): void {
+    this.unsubscribeCancel = this.deps.subscribeCancel?.(this.claim.runId, () => {
+      if (!this.closed) { this.cancelled = true; this.controller.abort(); }
+    });
+    this.schedule();
+  }
 
   get interrupted(): boolean { return this.lost || this.deps.clock.now() >= this.expiresAt; }
 
@@ -42,6 +48,8 @@ export class LeaseGuard {
 
   async close(): Promise<void> {
     this.closed = true; clearTimeout(this.timer);
+    this.unsubscribeCancel?.();
+    this.unsubscribeCancel = undefined;
     this.shutdown?.removeEventListener('abort', this.onStop);
     await this.pending;
   }

@@ -50,7 +50,7 @@ async function finishOrDrive(session: DurableSession) {
   if (context === undefined) throw new Error('No runtime context');
   // A user message queued while the run worked (or right before it concluded) is answered before any stop.
   if ((session.state.phase === 'final' || session.state.phase === 'input') && await appendSteering(context)) return driveAgentLoop(context);
-  if (session.state.phase === 'final') return stop(session, finalAnswerStop(context.state.reports));
+  if (session.state.phase === 'final') return stop(session, finalAnswerStop(context.state.reports, context.state.history.at(-1)));
   if (session.state.phase === 'input' && session.checkpoint.history.at(-1)?.role !== 'user') return stop(session, { status: 'waiting_for_input', reason: 'needs_input' });
   return driveAgentLoop(context);
 }

@@ -5,7 +5,13 @@ function backoff(state: WorkerState, failures: number): number {
   return Math.min(state.config.maxErrorBackoffMs, state.config.errorBackoffMs * (2 ** Math.min(failures - 1, 30)));
 }
 async function pause(state: WorkerState, ms: number): Promise<void> {
-  try { await delay(ms, { signal: state.signal }); } catch (error) { if (!state.signal.aborted) throw error; }
+  const wake = new AbortController();
+  const stopWake = state.deps.subscribeWake?.(() => wake.abort());
+  const onStop = () => wake.abort();
+  state.signal.addEventListener('abort', onStop, { once: true });
+  try { await delay(ms, { signal: wake.signal }); }
+  catch (error) { if (!state.signal.aborted && !wake.signal.aborted) throw error; }
+  finally { stopWake?.(); state.signal.removeEventListener('abort', onStop); }
 }
 
 export async function deliveryLoop(state: WorkerState, slot: number) {

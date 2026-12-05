@@ -1,7 +1,6 @@
 import type { Message } from '../../contracts/messages/message.js';
 import { rejectAsk } from './ask-user-step.js';
 import type { ModelDecision } from '../../contracts/models/decision.js';
-import { executeCalls } from '../execution/execute-calls.js';
 import type { StepContext } from './model-step.js';
 import { requestDecision } from './model-step.js';
 import { finalAnswerStop } from './outcome.js';
@@ -15,6 +14,7 @@ import { discoverTools } from './discovery.js';
 import { runClientTools } from './client-tools.js';
 import { runMemoryTools } from './memory-tools.js';
 import { appendAgentReports, runAgentTools } from './agent-tools.js';
+import { executeBatchCalls } from './hybrid-tools.js';
 import { limitNotice, recoverModelFailure, settleRecovery, transientRetryWait, unavailableNotice } from './recovery.js';
 import { delay } from '../../shared/async/delay.js';
 
@@ -57,7 +57,7 @@ async function guardedStep(context: StepContext): Promise<RunStop | undefined> {
 async function withLimitNotice(context: StepContext, stop: RunStop): Promise<RunStop> {
   const notice = limitNotice(context, stop.reason);
   if (notice !== undefined) await appendRuntimeMessages(context, [notice]);
-  return stop;
+  return stop.reason === 'token_limit' && notice !== undefined ? { ...stop, status: 'partial' } : stop;
 }
 
 function preflight(context: StepContext): RunStop | undefined {
@@ -122,6 +122,7 @@ async function runStep(context: StepContext): Promise<RunStop | undefined> {
     case 'cancelled': return { status: 'cancelled', reason: 'cancelled' };
     case 'failure': return modelFailureStop(context, { status: 'failed', reason: 'model_failure', modelFailure: step.failure });
     case 'invalid': return { status: 'failed', reason: 'invalid_model_response' };
+    case 'budget_boundary': return undefined;
     case 'decision':
       await appendRuntimeMessages(context, [step.assistant], step.decision.kind);
       return handleRuntimeDecision(context, step.decision);
@@ -133,28 +134,14 @@ async function concludeAnswer(context: StepContext, decision: Exclude<ModelDecis
   interrupted: ReturnType<StepContext['control']['check']>): Promise<RunStop | undefined> {
   if (interrupted !== undefined) return guardedStop(interrupted, context.state.reports);
   if (await appendSteering(context)) return undefined; // answer the user's new message before concluding
-  if (decision.kind === 'final') return finalAnswerStop(context.state.reports);
+  if (decision.kind === 'final') return finalAnswerStop(context.state.reports, context.state.history.at(-1));
   return { status: 'waiting_for_input', reason: 'needs_input', question: decision.question };
 }
 
 export async function handleRuntimeDecision(context: StepContext, decision: ModelDecision, priorReports: readonly ToolCallReport[] = []): Promise<RunStop | undefined> {
   const interrupted = context.control.check();
   if (decision.kind !== 'tool_calls') return concludeAnswer(context, decision, interrupted);
-  const { input, deps } = context;
-  const result = await executeCalls(decision.calls, {
-    index: context.index, validator: deps.validator, policy: deps.policy, mcp: deps.mcp,
-    runId: input.runId, emit: context.emit, nextMessageId: () => deps.ids.next('message'),
-    control: context.control, budget: context.budget,
-    ...(deps.beforeToolInvoke === undefined ? {} : { beforeInvoke: deps.beforeToolInvoke }),
-  });
-  context.state.reports.push(...result.reports);
-  await appendRuntimeMessages(context, result.messages);
-  if (result.stopped !== undefined) return guardedStop(result.stopped, context.state.reports);
-  if (result.awaitingApproval) return { status: 'waiting_for_approval', reason: 'approval_required' };
-  if (result.cancelled) return { status: 'cancelled', reason: 'cancelled' };
-  context.budget.correction([...priorReports, ...result.reports]);
-  await context.emit({ type: 'batch_finished' });
-  return undefined;
+  return executeBatchCalls(context, decision.calls, priorReports, (c, m) => appendRuntimeMessages(c, m));
 }
 
 type Step = Awaited<ReturnType<typeof requestDecision>>;

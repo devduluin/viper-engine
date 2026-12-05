@@ -11,6 +11,7 @@ import { accepted } from './projection.js';
 import { RUN_EFFORTS, type RunEffort } from '../../contracts/state/ports.js';
 import type { JsonObject } from '../../contracts/messages/json.js';
 import { authorizedUserMessage } from './user-input.js';
+import { RUN_TOKEN_BUDGETS } from '../../contracts/models/budget-profiles.js';
 
 export async function startRun(scope: TrustedScope, call: ApiCall, options: ApiOptions) {
   const id = parseId('conversation', call.resourceId);
@@ -31,7 +32,7 @@ export async function startRun(scope: TrustedScope, call: ApiCall, options: ApiO
     const input = await authorizedUserMessage(scope, call.body, options);
     const at = options.clock.now(); const runId = options.ids.next('run');
     const effort = runEffort(call.body); const clientTools = runClientTools(call.body);
-    const payload = { ...(queuedModel ? { queuedModel } : {}), ...runDelegation(call.body) };
+    const payload = { ...(queuedModel ? { queuedModel } : {}), ...queuedOptions(call.body) };
     const run = requireState(await stores.runs.create(scope, { id: runId, conversationId: id, at, ...(effort ? { effort } : {}),
       ...(clientTools.length > 0 ? { clientTools } : {}),
       events: [{ eventId: options.ids.next('run_event'), type: 'run.queued', occurredAt: at, payload }] }));
@@ -43,10 +44,12 @@ export async function startRun(scope: TrustedScope, call: ApiCall, options: ApiO
   });
 }
 
-function runDelegation(body: JsonObject): JsonObject {
+function queuedOptions(body: JsonObject): JsonObject {
   const options = parseJsonObject(body['options'] ?? {});
   const delegation = options['delegation'];
-  return delegation === 'off' || delegation === 'auto' ? { delegation } : {};
+  const tokenBudget = RUN_TOKEN_BUDGETS.find(value => value === options['tokenBudget']);
+  return { ...(delegation === 'off' || delegation === 'auto' ? { delegation } : {}),
+    ...(tokenBudget === undefined ? {} : { tokenBudget }) };
 }
 
 /** `options.effort` (schema-validated): the user's speed/depth choice for this run. */

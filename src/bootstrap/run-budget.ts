@@ -1,8 +1,9 @@
 import type { ViperEngineOptions } from './engine-types.js';
 import type { SqlPool } from '../adapters/persistence/postgres/sql-client.js';
 import type { RunLimits } from '../agent/policies/limits.js';
-import { validateBudgetProfiles } from '../contracts/models/budget-profiles.js';
+import { AUTO_RUN_TOKEN_CEILING, RUN_TOKEN_BUDGETS, validateBudgetProfiles } from '../contracts/models/budget-profiles.js';
 import { runEffortFromDatabase } from './model.js';
+import { isSqlitePool } from './database-dialect.js';
 
 /** Resolve once for a new run; durable execution preserves the selected limits thereafter. */
 export function runBudgetSelector(pool: SqlPool, options: ViperEngineOptions, limits: RunLimits) {
@@ -11,12 +12,19 @@ export function runBudgetSelector(pool: SqlPool, options: ViperEngineOptions, li
   if (!['low', 'medium', 'high'].includes(mode)) throw new RangeError('Invalid default budget mode');
   const effort = runEffortFromDatabase(pool);
   const caps = Object.freeze({ ...options.limits });
+  const parameter = isSqlitePool(pool) ? '?' : '$1';
   return async (id: string) => {
     if (profiles === undefined) return {};
     const profile = profiles[await effort(id) ?? mode];
+    const { rows } = await pool.query(
+      `SELECT payload ->> 'tokenBudget' AS token_budget FROM viper_engine.run_events WHERE run_id = ${parameter} AND sequence = 1 AND type = 'run.queued'`, [id]);
+    const tokenBudget = (rows[0] as { token_budget?: unknown } | undefined)?.token_budget;
+    const selected = RUN_TOKEN_BUDGETS.find(value => String(value) === String(tokenBudget));
+    const requested = selected === 'auto' ? AUTO_RUN_TOKEN_CEILING : selected ?? Math.min(profile.maxTotalTokens, AUTO_RUN_TOKEN_CEILING);
+    const maxTotalTokens = cap(cap(requested, profiles.hardMaxTotalTokens), caps.maxTotalTokens);
     return { maxModelCalls: cap(profile.maxModelCalls, options.maxModelCalls),
       maxOutputTokens: cap(profile.maxOutputTokens, options.maxOutputTokens),
-      limits: { ...limits, maxTotalTokens: cap(profile.maxTotalTokens, caps.maxTotalTokens),
+      limits: { ...limits, maxTotalTokens,
         maxToolCalls: cap(profile.maxToolCalls, caps.maxToolCalls), maxDurationMs: cap(profile.maxDurationMs, caps.maxDurationMs) } };
   };
 }

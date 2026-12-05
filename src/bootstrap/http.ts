@@ -17,6 +17,7 @@ import type { EventStreamOptions } from './event-replay.js';
 import { createUserMemory } from './user-memory.js';
 import { isSqlitePool } from './database-dialect.js';
 import { loadRunInstructions as loadSqliteInstructions } from '../adapters/persistence/sqlite/api-control.js';
+import { cancelHubFor } from '../shared/async/cancel-hub.js';
 
 export interface EngineHttpOptions extends Pick<ApiOptions, 'authorizeServer' | 'prepareContext' | 'authorizeMedia' | 'titleConversation' | 'queuedModel'> {
   readonly userMemory?: boolean;
@@ -46,6 +47,7 @@ export function createEngineHttpServer(pool: SqlPool, options: EngineHttpOptions
     idempotencyRetentionSeconds, eventRetentionSeconds,
     cursors, eventReplay: options.stream !== false,
     authorizeServer: (scope, id) => withDeadline(() => options.authorizeServer(scope, id), { operationName: 'server authorization', timeoutMs: 10000 }),
+    onCancelRun: runId => cancelHubFor(pool).emitCancel(runId),
     ...optionalHooks(options),
   });
   const app = createHttpServer(api, { requestBytes,

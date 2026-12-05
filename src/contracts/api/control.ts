@@ -12,15 +12,18 @@ import type { SteeringMessage } from '../state/steering.js';
 
 export type ApiOperation = 'createConversation' | 'listConversations' | 'getConversation' | 'deleteConversation' | 'titleConversation' | 'forkConversation' | 'submitClientResult' | 'startRun' | 'getRun' | 'listRunAgents' | 'submitInput' | 'steerRun'
   | 'cancelRun' | 'decideApproval' | 'createConnection' | 'listConnections' | 'disconnectConnection' | 'getCapabilities';
+export type ConversationHistoryMode = 'recent' | 'before' | 'after' | 'status';
 export interface ApiCall {
   readonly operation: ApiOperation; readonly resourceId?: string; readonly body: JsonObject;
-  readonly key?: string; readonly cursor?: string; readonly limit?: number;
+  readonly key?: string; readonly cursor?: string; readonly limit?: number; readonly history?: ConversationHistoryMode;
 }
 export interface ApiControlStore {
   lockConversation(scope: TrustedScope, id: ConversationId): Promise<StateResult<ConversationRecord>>;
   lockRun(scope: TrustedScope, id: RunId): Promise<StateResult<RunRecord>>;
   hasActiveRun(id: ConversationId): Promise<boolean>;
-  getActiveRun?(id: ConversationId): Promise<{ id: string; status: string; revision: number; firstMessageId?: string } | undefined>;
+  getActiveRun?(id: ConversationId): Promise<{
+    id: string; status: string; revision: number; firstMessageId?: string; firstMessagePosition?: number;
+  } | undefined>;
   saveInstructions(scope: TrustedScope, runId: RunId, messages: readonly Message[]): Promise<void>;
   inputReceipt(scope: TrustedScope, runId: RunId, inputId: string): Promise<{ readonly fingerprint: string; readonly response: JsonObject } | undefined>;
   saveInputReceipt(scope: TrustedScope, runId: RunId, inputId: string, fingerprint: string, response: JsonObject): Promise<void>;
@@ -51,7 +54,7 @@ export interface ApiDatabase {
   snapshot<T>(work: (stores: ApiStores) => Promise<T>): Promise<T>;
 }
 export interface ApiCursorPort {
-  issue(scope: TrustedScope, kind: 'event' | 'messages' | 'connections' | 'conversations', resource: string, position: string): string;
-  read(scope: TrustedScope, kind: 'event' | 'messages' | 'connections' | 'conversations', resource: string, token: string): string;
+  issue(scope: TrustedScope, kind: 'event' | 'messages' | 'connections' | 'conversations' | 'history', resource: string, position: string): string;
+  read(scope: TrustedScope, kind: 'event' | 'messages' | 'connections' | 'conversations' | 'history', resource: string, token: string): string;
 }
 export interface ApiHandler { execute(scope: TrustedScope, call: ApiCall): Promise<JsonObject> }

@@ -3,6 +3,7 @@ import type { ModelFailure } from '../../contracts/models/gateway.js';
 import { parseMessage } from '../../contracts/messages/parse-message.js';
 import type { LoopState, StepContext } from './types.js';
 import type { RunStopReason } from './types.js';
+import { BUDGET_CLOSING_NOTICE } from './outcome.js';
 
 const MAX_OUTPUT_RETRIES = 2;
 /** Waits before retrying a transient provider failure (network, rate limit, overloaded/5xx, timeout). */
@@ -119,6 +120,17 @@ function noticeText(label: string, done: ReturnType<typeof completedSteps>): str
 export function limitNotice(context: StepContext, reason: RunStopReason): Message | undefined {
   const label = LIMIT_LABELS[reason];
   if (label === undefined || !answered(context.state.history)) return undefined;
+  if (reason === 'token_limit') return tokenClosingNotice(context);
   const text = noticeText(label, completedSteps(context));
   return parseMessage({ id: context.deps.ids.next('message'), role: 'assistant', content: [{ type: 'text', text }] });
+}
+
+/** Even a provider timeout or an unexpectedly high final charge must leave a user-visible result. */
+function tokenClosingNotice(context: StepContext): Message {
+  const completed = context.state.reports.filter(report => report.status === 'succeeded').length;
+  const held = completed > 0 ? ` Hasil dari ${completed} panggilan tool yang berhasil sudah tersimpan.` : ' Progres sudah tersimpan.';
+  return parseMessage({ id: context.deps.ids.next('message'), role: 'assistant', content: [
+    { type: 'json', data: { viperRunNotice: BUDGET_CLOSING_NOTICE } },
+    { type: 'text', text: `Batas token tercapai.${held} Tugas belum dipastikan selesai dan bisa dilanjutkan dari percakapan ini.` },
+  ] });
 }
