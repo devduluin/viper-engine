@@ -63,9 +63,9 @@ export function unavailableNotice(context: StepContext, failure: ModelFailure): 
   if (!TRANSIENT_CODES.includes(failure.code) || !answered(context.state.history)) return undefined;
   const text = failure.code === 'rate_limited'
     ? `Kuota atau batas pemakaian token model AI sudah habis (HTTP 429)${rateLimitDetail(failure.message)}. `
-      + 'Tunggu hingga kuota reset atau ganti ke model/provider lain, lalu ketik **lanjut** untuk melanjutkan.'
+    + 'Tunggu hingga kuota reset atau ganti ke model/provider lain, lalu ketik **lanjut** untuk melanjutkan.'
     : 'Layanan model AI tidak dapat dihubungi setelah beberapa kali mencoba (koneksi terputus atau server sedang sibuk). '
-      + 'Pekerjaan dijeda dan hasil yang sudah diperoleh tetap tersimpan. Ketik **lanjut** untuk mencoba lagi.';
+    + 'Pekerjaan dijeda dan hasil yang sudah diperoleh tetap tersimpan. Ketik **lanjut** untuk mencoba lagi.';
   return parseMessage({ id: context.deps.ids.next('message'), role: 'assistant', content: [{ type: 'text', text }] });
 }
 
@@ -129,8 +129,10 @@ export function limitNotice(context: StepContext, reason: RunStopReason): Messag
 function tokenClosingNotice(context: StepContext): Message {
   const completed = context.state.reports.filter(report => report.status === 'succeeded').length;
   const held = completed > 0 ? ` Hasil dari ${completed} panggilan tool yang berhasil sudah tersimpan.` : ' Progres sudah tersimpan.';
-  return parseMessage({ id: context.deps.ids.next('message'), role: 'assistant', content: [
-    { type: 'json', data: { viperRunNotice: BUDGET_CLOSING_NOTICE } },
-    { type: 'text', text: `Batas token tercapai.${held} Tugas belum dipastikan selesai dan bisa dilanjutkan dari percakapan ini.` },
-  ] });
+  return parseMessage({
+    id: context.deps.ids.next('message'), role: 'assistant', content: [
+      { type: 'json', data: { viperRunNotice: BUDGET_CLOSING_NOTICE } },
+      { type: 'text', text: `Batas token tercapai.${held} Tugas belum dipastikan selesai dan bisa dilanjutkan dari percakapan ini.` },
+    ]
+  });
 }
