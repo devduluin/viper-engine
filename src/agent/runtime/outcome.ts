@@ -12,15 +12,23 @@ function isBudgetClosingAnswer(answer: Message | undefined): boolean {
 }
 
 /**
- * Failed calls whose tool later succeeded in the same run (the agent retried after fixing its input). Identity is the
- * tool (server + name when known), not the arguments: a corrected retry has different arguments by design.
+ * Failure codes that mean the tool refused the call before doing anything (bad input, missing target, wrong scope).
+ * Only these can be recovered by a later success: a failure with a possible effect (unknown, timeout, transport, ...)
+ * is never erased (review 2026-12-05: "write A failed, write B succeeded" must stay partial).
+ */
+const NO_EFFECT_CODES: ReadonlySet<string> = new Set(['missing_required', 'invalid_value', 'wrong_scope', 'ambiguous_reference', 'not_found']);
+
+/**
+ * Failed calls not recovered by the agent: a no-effect failure (see above) counts as recovered when the same tool
+ * (server + name when known) later succeeded. Identity ignores arguments: a corrected retry has different arguments.
  */
 function unrecoveredFailures(reports: readonly ToolCallReport[]): number {
   const key = (report: ToolCallReport) => report.tool === undefined ? report.name : `${report.tool.serverId}\u0000${report.tool.name}`;
   let unrecovered = 0;
   reports.forEach((report, index) => {
     if (report.status !== 'failed') return;
-    if (!reports.slice(index + 1).some(later => later.status === 'succeeded' && key(later) === key(report))) unrecovered += 1;
+    const noEffect = report.failureCode !== undefined && NO_EFFECT_CODES.has(report.failureCode);
+    if (!noEffect || !reports.slice(index + 1).some(later => later.status === 'succeeded' && key(later) === key(report))) unrecovered += 1;
   });
   return unrecovered;
 }

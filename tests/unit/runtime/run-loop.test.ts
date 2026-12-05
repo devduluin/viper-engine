@@ -74,6 +74,19 @@ test('a failed call that the same tool later retried successfully completes with
     new StubMcp(request => request.tool.name === 'save' ? toolError() : success({ ok: true })));
   const unrecovered = await run(other);
   assert.deepEqual([unrecovered.status, unrecovered.reason], ['partial', 'tool_failures']);
+  // Review 2026-12-05: a failure that may have had an effect (e.g. write A failed, write B succeeded) is not recovered
+  // by a later success of the same tool; only input rejected before any effect is.
+  let writes = 0;
+  const effectful = harness([callsOf(['c1', 'save', { text: 'a' }]), callsOf(['c2', 'save', { text: 'b' }]), finalText('Wrote')],
+    new StubMcp(() => (writes++ === 0
+      ? { status: 'error', content: [], error: { code: 'unknown', message: 'disk error', retryable: false } }
+      : success({ ok: true }))));
+  const notProven = await run(effectful);
+  assert.deepEqual([notProven.status, notProven.reason], ['partial', 'tool_failures']);
+  let rejects = 0;
+  const rejected = harness([callsOf(['c1', 'save', { text: 'bad' }]), callsOf(['c2', 'save', { text: 'a' }]), finalText('Wrote')],
+    new StubMcp(() => (rejects++ === 0 ? toolError('invalid_value') : success({ ok: true }))));
+  assert.deepEqual([(await run(rejected)).status, 'ok'], ['completed', 'ok']);
 });
 
 test('needs_input pauses without dispatch and records the question', async () => {

@@ -30,7 +30,9 @@ test('budget failure happens before model-start or tool-dispatch and has a stabl
 
 test('a hidden older call identity still cannot be proposed or dispatched again', async () => {
   const input = contextInput([...pair('old'), ...oldHistory(), user('active', 'New task')]); const mcp = new StubMcp(() => success({}));
-  const h = harness([callsOf(['old-call-a', 'lookup']), callsOf(['old-call-a', 'lookup'])], mcp, { input: { history: input.history, context: policy } });
+  // Invalid responses are retried twice before the run fails, so the script repeats the bad proposal three times.
+  const h = harness([callsOf(['old-call-a', 'lookup']), callsOf(['old-call-a', 'lookup']), callsOf(['old-call-a', 'lookup'])], mcp,
+    { input: { history: input.history, context: policy } });
   const result = await runAgentLoop(h.input, h.deps);
   assert.equal(result.reason, 'invalid_model_response'); assert.equal(mcp.calls.length, 0);
   assert.ok(h.model.requests[0]!.messages.every(message => !String(message.id).startsWith('old-')));

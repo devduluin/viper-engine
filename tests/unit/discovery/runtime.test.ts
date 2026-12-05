@@ -58,8 +58,9 @@ test('pinned core tools are offered from the first step by alias or remote name,
 });
 test('control call IDs cannot be reused as business call IDs', async () => {
   const mcp = new StubMcp(() => success({}));
-  const h = harness([callsOf(['same', TOOL_SEARCH_NAME, { query: 'save' }]), callsOf(['same', 'save']), callsOf(['same', 'save'])], mcp,
-    { input: { toolDiscovery: { mode: 'on' }, maxModelCalls: 3 } });
+  // Invalid responses are retried twice before the run fails: one search step plus three invalid reuse attempts.
+  const h = harness([callsOf(['same', TOOL_SEARCH_NAME, { query: 'save' }]), callsOf(['same', 'save']), callsOf(['same', 'save']),
+    callsOf(['same', 'save'])], mcp, { input: { toolDiscovery: { mode: 'on' }, maxModelCalls: 4 } });
   const result = await run(h); assert.equal(result.reason, 'invalid_model_response'); assert.equal(mcp.calls.length, 0);
 });
 
