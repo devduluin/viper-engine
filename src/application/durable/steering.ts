@@ -6,7 +6,7 @@ import type { RunLoopStatus, RunStopReason } from '../../agent/runtime/types.js'
 import type { DurableSession } from './session.js';
 
 /** Stops that conclude on the model's own answer: every producer appends steering first (run-loop, continue). */
-const ANSWER_STOPS: readonly RunStopReason[] = ['final_answer', 'token_budget_closing', 'tool_failures', 'needs_input'];
+const ANSWER_STOPS: readonly RunStopReason[] = ['final_answer', 'recovered_tool_failures', 'token_budget_closing', 'tool_failures', 'needs_input'];
 
 /** Waiting inputs for this delivery; remembered so their append commit also settles them as consumed. */
 export async function takeSteering(session: DurableSession): Promise<readonly Message[]> {
