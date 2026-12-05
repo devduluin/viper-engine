@@ -10,7 +10,8 @@ const MAX_OUTPUT_RETRIES = 2;
 export const TRANSIENT_RETRY_DELAYS_MS: readonly number[] = Object.freeze([5_000, 15_000, 30_000, 60_000]);
 const TRANSIENT_CODES: readonly ModelFailure['code'][] = ['transport', 'rate_limited', 'timeout'];
 const DEADLINE_MARGIN_MS = 5_000;
-const MAX_INVALID_RETRIES = 1;
+// Two retries: 2026-12-05 12 of 57 failed runs ended as invalid_model_response after one retry.
+const MAX_INVALID_RETRIES = 2;
 const MAX_BOOST = 4;
 
 const OUTPUT_NOTICE = 'Your previous response was cut off because it exceeded the output token limit, so nothing of it was kept. '

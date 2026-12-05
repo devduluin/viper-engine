@@ -12,10 +12,26 @@ function isBudgetClosingAnswer(answer: Message | undefined): boolean {
 }
 
 /**
+ * Failed calls whose tool later succeeded in the same run (the agent retried after fixing its input). Identity is the
+ * tool (server + name when known), not the arguments: a corrected retry has different arguments by design.
+ */
+function unrecoveredFailures(reports: readonly ToolCallReport[]): number {
+  const key = (report: ToolCallReport) => report.tool === undefined ? report.name : `${report.tool.serverId}\u0000${report.tool.name}`;
+  let unrecovered = 0;
+  reports.forEach((report, index) => {
+    if (report.status !== 'failed') return;
+    if (!reports.slice(index + 1).some(later => later.status === 'succeeded' && key(later) === key(report))) unrecovered += 1;
+  });
+  return unrecovered;
+}
+
+/**
  * Terminal status of a final answer from dispatched-call evidence, never from the answer text.
  * - any `unknown` outcome: `partial` (the run cannot claim completion; reconciliation is needed);
- * - a budget closing answer or failures alongside successes: `partial`;
+ * - a budget closing answer or unrecovered failures alongside successes: `partial`;
  * - only failures: `failed`, even if the model wrote a fluent final answer;
+ * - failures that the same tool later retried successfully: `completed` with the explicit reason
+ *   `recovered_tool_failures` (the failed calls stay in the evidence; 2026-12-05: 45 of 85 partial runs were this);
  * - otherwise `completed`. Calls rejected before dispatch carry no side-effect evidence.
  */
 export function finalAnswerStop(reports: readonly ToolCallReport[], answer?: Message): RunStop {
@@ -24,6 +40,8 @@ export function finalAnswerStop(reports: readonly ToolCallReport[], answer?: Mes
   const failed = count('failed');
   if (count('unknown') > 0) return { status: 'partial', reason: 'unknown_outcome' };
   if (isBudgetClosingAnswer(answer)) return { status: 'partial', reason: BUDGET_CLOSING_NOTICE };
-  if (failed > 0) return { status: succeeded > 0 ? 'partial' : 'failed', reason: 'tool_failures' };
+  if (failed > 0 && succeeded === 0) return { status: 'failed', reason: 'tool_failures' };
+  if (failed > 0) return unrecoveredFailures(reports) > 0
+    ? { status: 'partial', reason: 'tool_failures' } : { status: 'completed', reason: 'recovered_tool_failures' };
   return { status: 'completed', reason: 'final_answer' };
 }

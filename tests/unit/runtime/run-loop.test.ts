@@ -61,6 +61,21 @@ test('a fluent final answer after only failed calls is a failed run; mixed evide
   assert.deepEqual(partial.toolCalls.map(call => call.status), ['succeeded', 'failed']);
 });
 
+test('a failed call that the same tool later retried successfully completes with an explicit recovered reason', async () => {
+  // 2026-12-05: 45 of 85 partial/tool_failures runs had every failed tool succeed again later in the run.
+  let attempts = 0;
+  const retried = harness([callsOf(['c1', 'lookup', { id: 'a' }]), callsOf(['c2', 'lookup', { id: 'a' }]), finalText('Found')],
+    new StubMcp(() => (attempts++ === 0 ? toolError() : success({ ok: true }))));
+  const recovered = await run(retried);
+  assert.deepEqual([recovered.status, recovered.reason], ['completed', 'recovered_tool_failures']);
+  assert.deepEqual(recovered.toolCalls.map(call => call.status), ['failed', 'succeeded']);
+  // A different tool succeeding afterwards does not recover the failed one.
+  const other = harness([callsOf(['c1', 'save', { text: 'x' }]), callsOf(['c2', 'lookup', { id: 'a' }]), finalText('Saved?')],
+    new StubMcp(request => request.tool.name === 'save' ? toolError() : success({ ok: true })));
+  const unrecovered = await run(other);
+  assert.deepEqual([unrecovered.status, unrecovered.reason], ['partial', 'tool_failures']);
+});
+
 test('needs_input pauses without dispatch and records the question', async () => {
   const h = harness([{ ok: true, decision: { kind: 'needs_input', question: 'Which item ID?' }, usage: { source: 'unavailable', inputTokens: null, outputTokens: null, totalTokens: null } }],
     new StubMcp(() => assert.fail('no dispatch expected')));
@@ -78,7 +93,7 @@ test('model failure and reused tool call IDs stop as failed without dispatching'
   const noticeText = failed.messages.at(-1)?.content[0];
   assert.ok(noticeText?.type === 'text' && /Kuota atau batas pemakaian token.*HTTP 429.*Resets in 12m/i.test(noticeText.text));
   const mcp = new StubMcp(() => success({ ok: true }));
-  const reused = await run(harness([callsOf(['c1', 'lookup']), callsOf(['c1', 'lookup']), callsOf(['c1', 'lookup'])], mcp));
+  const reused = await run(harness([callsOf(['c1', 'lookup']), callsOf(['c1', 'lookup']), callsOf(['c1', 'lookup']), callsOf(['c1', 'lookup'])], mcp));
   assert.deepEqual([reused.status, reused.reason], ['failed', 'invalid_model_response']);
   assert.equal(mcp.calls.length, 1);
 });

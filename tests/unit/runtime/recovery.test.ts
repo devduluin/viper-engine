@@ -36,6 +36,16 @@ test('an unusable response is retried once and a valid one continues the run; re
     'the transient instruction is gone once a response was usable');
 });
 
+test('two unusable responses in a row are still recovered; the third ends the run as invalid', async () => {
+  // 2026-12-05: 12 of 57 failed runs were invalid_model_response after a single retry.
+  const recovered = await run(harness([callsOf(['c1', 'lookup']), callsOf(['c1', 'lookup']), callsOf(['c1', 'lookup']), finalText('ok')],
+    new StubMcp(() => success({ ok: true }))));
+  assert.deepEqual([recovered.status, recovered.reason], ['completed', 'final_answer']);
+  const exhausted = await run(harness([callsOf(['c1', 'lookup']), callsOf(['c1', 'lookup']), callsOf(['c1', 'lookup']), callsOf(['c1', 'lookup'])],
+    new StubMcp(() => success({ ok: true }))));
+  assert.deepEqual([exhausted.status, exhausted.reason], ['failed', 'invalid_model_response']);
+});
+
 test('reaching a limit ends with an explanation and a way to continue instead of a bare failure', async () => {
   const mcp = new StubMcp(() => success({ ok: true }));
   const result = await run(harness([callsOf(['a', 'lookup']), callsOf(['b', 'lookup']), finalText('never')], mcp, { input: { maxModelCalls: 2 } }));
