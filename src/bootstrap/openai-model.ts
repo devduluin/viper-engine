@@ -2,6 +2,7 @@ import OpenAI from 'openai';
 import { OpenAIModelGateway } from '../adapters/models/openai/gateway.js';
 import type { OpenAIReasoningEffort } from '../adapters/models/openai/to-request.js';
 import type { Clock } from '../contracts/identity/ports.js';
+import type { RunEffortLookup } from './model.js';
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -17,6 +18,10 @@ export interface OpenAIModelConfig {
   readonly baseUrl?: string;
   readonly maxRetries: number;
   readonly compatibility?: 'qwen' | 'ollama';
+}
+
+export function qwenFlashThinking(effort: 'low' | 'medium' | 'high') {
+  return effort === 'low' ? { enabled: false } : { enabled: true, budget: effort === 'medium' ? 1024 : 4096 };
 }
 
 function required(env: Environment, key: string): string {
@@ -59,13 +64,22 @@ export function parseOpenAIModelConfig(env: Environment): OpenAIModelConfig {
   });
 }
 
-export function createOpenAIModelGateway(config: OpenAIModelConfig, clock: Clock): OpenAIModelGateway {
+export function createOpenAIModelGateway(config: OpenAIModelConfig, clock: Clock, runEffort?: RunEffortLookup): OpenAIModelGateway {
   const client = new OpenAI({
     apiKey: config.apiKey, maxRetries: config.maxRetries, ...(config.baseUrl === undefined ? {} : { baseURL: config.baseUrl }),
   });
+  const qwenFlash = config.model === 'qwen3.7-flash' && config.baseUrl !== undefined
+    && new URL(config.baseUrl).hostname === 'dashscope-intl.aliyuncs.com';
+  const settings = qwenFlash ? { ...requestSettings(config), tokenParameter: 'max_tokens' as const } : requestSettings(config);
   return new OpenAIModelGateway({
     api: client.chat.completions, clock,
-    settings: requestSettings(config),
+    settings,
+    ...(qwenFlash && runEffort !== undefined ? { resolveSettings: async (request: { readonly runId: string }) => {
+      // Same as the Anthropic gateway: a failed effort lookup falls back to the configured settings.
+      const effort = await runEffort(request.runId).catch(() => undefined);
+      if (effort === undefined) return settings;
+      return { ...settings, thinking: qwenFlashThinking(effort) };
+    } } : {}),
   });
 }
 

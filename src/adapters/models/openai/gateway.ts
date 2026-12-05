@@ -29,6 +29,7 @@ export interface OpenAIGatewayOptions {
   readonly clock: Clock;
   readonly settings: OpenAIRequestSettings;
   readonly requestTimeoutMs?: number;
+  readonly resolveSettings?: (request: ModelRequest) => Promise<OpenAIRequestSettings>;
 }
 
 export const OPENAI_CAPABILITIES: ModelCapabilities = Object.freeze({
@@ -79,8 +80,9 @@ export class OpenAIModelGateway implements ModelGateway {
     assertModelCallOptions(this.capabilities, options);
     const now = this.options.clock.now();
     assertModelRequest(request, this.capabilities, now);
-    const params = toOpenAIParams(request, this.options.settings);
     try {
+      const settings = await this.options.resolveSettings?.(request) ?? this.options.settings;
+      const params = toOpenAIParams(request, settings);
       const { completion, usage } = await this.call(params, request, options, now);
       const result = interpretCompletion(completion);
       return result.ok ? { ok: true, decision: result.decision, usage } : { ok: false, error: result.error, usage };

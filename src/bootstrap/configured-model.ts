@@ -24,9 +24,9 @@ export function parseConfiguredModelConfig(env: Readonly<Record<string, string |
   throw new Error('Unsupported model provider');
 }
 
-/** `runEffort` (Anthropic): per-run effort from the composer, e.g. runEffortFromDatabase(pool). OpenAI keeps its configured effort. */
+/** Resolve each run's effort for adapters that support it. */
 export function createConfiguredModelBinding(config: ConfiguredModel, clock: Clock, runEffort?: RunEffortLookup): EngineModel {
-  const gateway = config.provider === 'anthropic' ? createModelGateway(config, clock, runEffort) : createOpenAIModelGateway(config, clock);
+  const gateway = config.provider === 'anthropic' ? createModelGateway(config, clock, runEffort) : createOpenAIModelGateway(config, clock, runEffort);
   // Live answer text for the SSE stream of the same process (message.delta); never changes run results.
   return Object.freeze({ provider: config.provider, model: config.model, gateway: withDeltaPublishing(gateway, processDeltas, clock) });
 }

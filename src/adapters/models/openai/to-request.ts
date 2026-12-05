@@ -13,6 +13,7 @@ export interface OpenAIRequestSettings {
   /** Compatible Chat Completions endpoints can require the older output-limit field. */
   readonly tokenParameter?: 'max_tokens';
   readonly structuredOutput?: boolean;
+  readonly thinking?: { readonly enabled: boolean; readonly budget?: number };
 }
 
 function text(block: ContentBlock): string {
@@ -91,6 +92,8 @@ export function toOpenAIParams(request: ModelRequest, settings: OpenAIRequestSet
     stream: true, stream_options: { include_usage: true },
     ...(request.tools.length === 0 ? {} : { tools: request.tools.map(tool) }),
     ...(settings.reasoningEffort === undefined ? {} : { reasoning_effort: settings.reasoningEffort }),
+    ...(settings.thinking === undefined ? {} : { enable_thinking: settings.thinking.enabled,
+      ...(settings.thinking.budget === undefined ? {} : { thinking_budget: settings.thinking.budget }) }),
     ...(request.responseSchema === undefined ? {} : {
       response_format: { type: 'json_schema', json_schema: { name: 'response', schema: { ...request.responseSchema } } },
     }),
