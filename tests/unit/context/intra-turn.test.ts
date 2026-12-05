@@ -149,3 +149,29 @@ test('stage 3 only compacts a skill_read output when that makes it smaller', () 
   assert.equal(out, undefined);
   assert.ok(seen.length > 0 && seen.every(text => text === 'ok'));
 });
+
+test('a growing stage 2 turn rewrites assistant tool arguments by bucket, not on every request', () => {
+  const window = { windowTokens: 30_000 } as unknown as ContextBudget;
+  const fits = (candidate: ModelRequest) => size(candidate) < 20_000;
+  const messages: Message[] = [user('u', 'go')];
+  let previous: readonly Message[] | undefined;
+  let saved: readonly IntraTurnCompaction[] = [];
+  let rewrites = 0;
+  let compactions = 0;
+  for (let i = 0; i < 30; i++) {
+    const id = `w${i}`;
+    messages.push(
+      { id: `${id}-call-msg`, role: 'assistant', content: [], toolCalls: [{ id: `${id}-call`, name: 'write_file', arguments: { content: `${i} `.repeat(450) } }] } as unknown as Message,
+      result(id, 'ok'),
+    );
+    const req = request(replayIntraTurn(saved)(messages));
+    const out = fits(req) ? req : compactIntraTurn(req, ids(messages), window, fits);
+    assert.ok(out !== undefined);
+    if (saved.length > 0 || out !== req) compactions += 1;
+    if (previous !== undefined && previous.findIndex((m, idx) => JSON.stringify(m) !== JSON.stringify(out.messages[idx])) !== -1) rewrites += 1;
+    previous = out.messages;
+    saved = intraTurnPlan(previous, messages);
+  }
+  assert.ok(compactions >= 12, `stage 2 compaction must be active (got ${compactions})`);
+  assert.ok(rewrites <= Math.ceil(compactions / 4), `stage 2 rewrote ${rewrites} times over ${compactions} calls`);
+});

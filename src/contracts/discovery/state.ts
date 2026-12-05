@@ -20,6 +20,8 @@ export interface ToolDiscoveryState {
   readonly exchanges: readonly DiscoveryExchange[];
   readonly sources?: readonly DiscoverySource[];
   readonly batchSearch?: boolean;
+  /** Retained for checkpoints written by experimental initial schema selection. */
+  readonly exactPins?: boolean;
 }
 function text(value: unknown, maximum = 512): string {
   if (typeof value !== 'string' || value.length < 1 || value.length > maximum) throw new Error('Invalid discovery text'); return value;
@@ -47,15 +49,15 @@ export function parseToolDiscoveryState(value: unknown): ToolDiscoveryState {
   if (new Set(parsed.map(item => item.result.toolCallId)).size !== parsed.length) throw new Error('Duplicate discovery call');
   if (new TextEncoder().encode(JSON.stringify(parsed)).byteLength > 262144) throw new RangeError('Discovery transcript too large');
   const sources = parseSources(input['sources']);
-  const batchSearch = parseBatchSearch(input['batchSearch']);
   return Object.freeze({ version: 1, ownerKey: text(input['ownerKey'], 64), runId: text(input['runId'], 128), settings,
     enabled: input['enabled'], searches, active: Object.freeze(entries), exchanges: Object.freeze(parsed),
-    ...(sources === undefined ? {} : { sources }), batchSearch });
+    ...(sources === undefined ? {} : { sources }), ...parseFlags(input['batchSearch'], input['exactPins']) });
 }
 
-function parseBatchSearch(value: unknown): boolean {
-  if (value !== undefined && typeof value !== 'boolean') throw new Error('Invalid discovery batchSearch state');
-  return value === true;
+function parseFlags(batchSearch: unknown, exactPins: unknown) {
+  if (batchSearch !== undefined && typeof batchSearch !== 'boolean') throw new Error('Invalid discovery batchSearch state');
+  if (exactPins !== undefined && typeof exactPins !== 'boolean') throw new Error('Invalid discovery exactPins state');
+  return { batchSearch: batchSearch === true, ...(exactPins === true ? { exactPins } : {}) };
 }
 
 function parseSources(value: unknown): readonly DiscoverySource[] | undefined {

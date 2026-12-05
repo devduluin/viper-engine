@@ -97,6 +97,7 @@ export class ToolDiscovery {
     return Object.freeze([searchDefinition(sources, this.state.batchSearch), ...pinned, ...active]);
   }
   private pinned(alias: string): boolean {
+    if (this.state.exactPins) return this.state.settings.pinned.includes(alias);
     return this.state.settings.pinned.some(name => alias === name || alias.endsWith(`__${name}`));
   }
   /**

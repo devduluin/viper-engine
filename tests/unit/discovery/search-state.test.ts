@@ -10,6 +10,18 @@ import { TOOL_SEARCH_NAME, parseToolDiscoveryState } from '../../../src/contract
 const context = testContext();
 const catalog = [runtimeTool('workin__payroll'), runtimeTool('margin__journal'), runtimeTool('workin__attendance')];
 
+test('an older run resumes exact pins while a new run uses the configured core pins', () => {
+  const tools = [...catalog, runtimeTool('shadow__workin__payroll')];
+  const saved = new ToolDiscovery(tools, context.scope, context.runId, { mode: 'on', pinned: ['workin__payroll'] }).snapshot();
+  const settings = { mode: 'on', pinned: ['margin__journal'] } as const;
+  const resumed = new ToolDiscovery(tools, context.scope, context.runId, settings, { ...saved, exactPins: true });
+  assert.deepEqual(resumed.index.modelTools.map(tool => tool.name), [TOOL_SEARCH_NAME, 'workin__payroll']);
+  assert.equal(resumed.snapshot().exactPins, true);
+  const fresh = new ToolDiscovery(tools, context.scope, context.runId, settings);
+  assert.deepEqual(fresh.index.modelTools.map(tool => tool.name), [TOOL_SEARCH_NAME, 'margin__journal']);
+  assert.equal(fresh.snapshot().exactPins, undefined);
+});
+
 test('translated queries activate through the same schema budget and checkpoint scope', () => {
   const subject = new ToolDiscovery(catalog, context.scope, context.runId, { mode: 'on', searchTopK: 1, maxSearchCalls: 1 });
   assert.deepEqual(subject.search({ query: 'penggajian', alternatives: ['payroll'], source: 'workin' })['loaded'], ['workin__payroll']);

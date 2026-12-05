@@ -5,7 +5,8 @@ import { parseContextCheckpoint } from '../../../src/contracts/context/parse-che
 import { parseId } from '../../../src/contracts/identity/ids.js';
 import { testScope } from '../../support/agent/setup.js';
 import { SCRIPTED_CAPABILITIES } from '../../support/agent/scripted-model.js';
-import { contextInput, policy, user, assistant } from '../../support/context/history.js';
+import { contextInput, oldHistory, policy, user, assistant } from '../../support/context/history.js';
+import type { AssistantMessage, ToolResultMessage } from '../../../src/contracts/messages/message.js';
 import { prefixExcerpt, summarizedPrefix } from '../../../src/agent/context/summary.js';
 import { parseMessage } from '../../../src/contracts/messages/parse-message.js';
 
@@ -103,4 +104,34 @@ test('a fresh continuation can fit an oversized preceding run without dropping i
   assert.deepEqual(prepared.request.messages.slice(-2), [partial, followup]);
   const replayed = prepareContext(input, SCRIPTED_CAPABILITIES, 0, budget, parseContextCheckpoint(prepared.checkpoint));
   assert.deepEqual(replayed.request.messages, prepared.request.messages);
+});
+
+test('intra-turn compaction survives previousCut and discovery exchanges when coveredMessages > 0', () => {
+  const archived = oldHistory(6, 1200);
+  const currentSteps = [0, 1, 2, 3].flatMap(index => [
+    parseMessage({ id: `cur-call-${index}`, role: 'assistant', content: [], toolCalls: [{ id: `cc-${index}`, name: 'read', arguments: {} }] }),
+    parseMessage({ id: `cur-res-${index}`, role: 'tool', toolCallId: `cc-${index}`, outcome: 'success',
+      content: [{ type: 'text', text: `evidence-${index} `.repeat(550) }] }),
+  ]);
+  const currentPrompt = user('active-user', 'Analyze findings');
+  const history1 = [...archived, currentPrompt, ...currentSteps];
+  const discovery = [{
+    afterMessageId: currentPrompt.id,
+    assistant: parseMessage({ id: 'disc-a', role: 'assistant', content: [], toolCalls: [{ id: 'dc-1', name: 'viper__search_tools', arguments: { query: 'read' } }] }) as AssistantMessage,
+    result: parseMessage({ id: 'disc-r', role: 'tool', toolCallId: 'dc-1', outcome: 'success', content: [{ type: 'text', text: 'ok' }] }) as ToolResultMessage,
+  }];
+  const tightBudget = { windowTokens: 12000, compactAtTokens: 4200, framingReserveTokens: 256, maxInputBytes: 22000, maxSummaryBytes: 1024, recentTurns: 1 };
+  const call1 = prepareContext({ ...contextInput(history1), discoveryExchanges: discovery }, SCRIPTED_CAPABILITIES, 0, tightBudget, undefined, currentPrompt.id);
+  assert.ok(call1.checkpoint.coveredMessages > 0, 'precondition: historical prefix is summarized');
+  assert.ok(call1.checkpoint.intraTurn?.length, 'precondition: active tool outputs compacted');
+  const saved1 = parseContextCheckpoint(JSON.parse(JSON.stringify(call1.checkpoint)));
+  const history2 = [...history1, user('u-next-2', 'step 2')];
+  const call2 = prepareContext({ ...contextInput(history2), discoveryExchanges: discovery }, SCRIPTED_CAPABILITIES, 0, tightBudget, saved1, currentPrompt.id);
+  assert.equal(call2.checkpoint.coveredMessages, call1.checkpoint.coveredMessages);
+  assert.deepEqual(call2.checkpoint.intraTurn, call1.checkpoint.intraTurn, 'previousCut preserves intraTurn plan');
+  const saved2 = parseContextCheckpoint(JSON.parse(JSON.stringify(call2.checkpoint)));
+  const history3 = [...history2, user('u-next-3', 'step 3')];
+  const call3 = prepareContext({ ...contextInput(history3), discoveryExchanges: discovery }, SCRIPTED_CAPABILITIES, 0, tightBudget, saved2, currentPrompt.id);
+  assert.deepEqual(call3.checkpoint.intraTurn, saved2.intraTurn);
+  assert.equal(JSON.stringify(call3.request.messages.slice(0, call2.request.messages.length)), JSON.stringify(call2.request.messages));
 });
