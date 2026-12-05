@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ToolDiscovery } from '../../../src/agent/discovery/controller.js';
+import { schemaTokens } from '../../../src/agent/discovery/catalog.js';
 import { runtimeTool } from '../runtime/harness.js';
 import { testContext, testScope } from '../../support/agent/setup.js';
-import { parseToolDiscoveryState } from '../../../src/contracts/discovery/state.js';
+import { parseMessage } from '../../../src/contracts/messages/parse-message.js';
+import { TOOL_SEARCH_NAME, parseToolDiscoveryState } from '../../../src/contracts/discovery/state.js';
 
 const context = testContext();
 const catalog = [runtimeTool('workin__payroll'), runtimeTool('margin__journal'), runtimeTool('workin__attendance')];
@@ -113,4 +115,60 @@ test('a batch prioritizes missing schemas over tools that are already pinned or 
   assert.deepEqual((result['matches'] as { name: string }[]).map(hit => hit.name),
     ['workin__payroll_summary', 'margin__journal']);
   assert.deepEqual(result['loaded'], ['workin__payroll_report', 'workin__payroll_summary', 'margin__journal']);
+});
+
+test('new runs inherit authorized tools from conversation history in append-stable order with pinned tools first', () => {
+  const history = [
+    parseMessage({ id: 'm1', role: 'assistant', content: [], toolCalls: [{ id: 'c1', name: 'workin__payroll', arguments: {} }] }),
+    parseMessage({ id: 'm2', role: 'assistant', content: [], toolCalls: [{ id: 'c2', name: 'revoked__tool', arguments: {} }] }),
+    parseMessage({ id: 'm3', role: 'assistant', content: [], toolCalls: [{ id: 'c3', name: 'workin__attendance', arguments: {} }] }),
+    parseMessage({ id: 'm4', role: 'assistant', content: [], toolCalls: [{ id: 'c4', name: 'margin__journal', arguments: {} }] }),
+    parseMessage({ id: 'm5', role: 'assistant', content: [], toolCalls: [{ id: 'c5', name: 'workin__payroll', arguments: {} }] }),
+  ];
+  const ordered = new ToolDiscovery(catalog, context.scope, context.runId,
+    { mode: 'on', pinned: ['margin__journal'], searchTopK: 1, maxSearchCalls: 1 }, undefined, history);
+  assert.deepEqual(ordered.index.modelTools.map(tool => tool.name),
+    [TOOL_SEARCH_NAME, 'margin__journal', 'workin__payroll', 'workin__attendance']);
+  assert.deepEqual(ordered.snapshot().active.map(item => item.alias), ['workin__payroll', 'workin__attendance']);
+
+  // Tight activeMaxTokens keeps the most recently used tools first while ordering them by first appearance.
+  const oneSchemaTokens = schemaTokens([ordered.index.modelTools[2]]);
+  const tight = new ToolDiscovery(catalog, context.scope, context.runId,
+    { mode: 'on', pinned: ['margin__journal'], activeMaxTokens: oneSchemaTokens }, undefined, history);
+  assert.deepEqual(tight.snapshot().active.map(item => item.alias), ['workin__payroll']);
+
+  // Restored runs keep saved active state without re-seeding from history.
+  const base = new ToolDiscovery(catalog, context.scope, context.runId, { mode: 'on' });
+  const restored = new ToolDiscovery(catalog, context.scope, context.runId, undefined, base.snapshot(), history);
+  assert.deepEqual(restored.snapshot().active, []);
+});
+
+test('search matching only pinned tools reports ok rather than active_schema_budget', () => {
+  const subject = new ToolDiscovery(catalog, context.scope, context.runId, { mode: 'on', pinned: ['workin__payroll'] });
+  const result = subject.search({ query: 'payroll' });
+  assert.equal(result['code'], 'ok');
+  assert.deepEqual(result['skipped'], []);
+  assert.ok((result['matches'] as { name: string }[]).some(hit => hit.name === 'workin__payroll'));
+  assert.equal(subject.stableToolCount, 2);
+});
+
+test('inherited snapshot overrides history call order and preserves uncalled active tools', () => {
+  const history = [
+    parseMessage({ id: 'h1', role: 'assistant', content: [], toolCalls: [{ id: 'c1', name: 'workin__attendance', arguments: {} }] }),
+  ];
+  const inherited = ['margin__journal', 'workin__attendance', 'revoked__tool', 'workin__payroll'];
+  const subject = new ToolDiscovery(catalog, context.scope, context.runId,
+    { mode: 'on', pinned: ['workin__payroll'] }, undefined, history, inherited);
+  assert.deepEqual(subject.snapshot().active.map(item => item.alias), ['margin__journal', 'workin__attendance']);
+  assert.deepEqual(subject.index.modelTools.map(tool => tool.name),
+    [TOOL_SEARCH_NAME, 'workin__payroll', 'margin__journal', 'workin__attendance']);
+});
+
+test('stableToolCount counts only authorized pinned tools in the model catalog, ignoring absent pinned names', () => {
+  const subject = new ToolDiscovery(catalog, context.scope, context.runId,
+    { mode: 'on', pinned: ['workin__payroll', 'unauthorized__missing', 'another__absent'] });
+  subject.search({ query: 'journal' });
+  assert.equal(subject.stableToolCount, 2, 'only search_tools + workin__payroll are offered');
+  assert.deepEqual(subject.index.modelTools.map(tool => tool.name),
+    [TOOL_SEARCH_NAME, 'workin__payroll', 'margin__journal']);
 });

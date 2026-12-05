@@ -29,6 +29,8 @@ export interface ModelRequest {
   readonly model: string;
   readonly messages: readonly Message[];
   readonly tools: readonly ModelToolDefinition[];
+  /** Number of leading tools (search + pinned) that remain constant when discovery adds active tools. */
+  readonly stableToolCount?: number;
   readonly maxOutputTokens: number;
   readonly deadlineAt?: number;
   readonly responseSchema?: JsonObject;

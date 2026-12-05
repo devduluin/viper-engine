@@ -97,6 +97,7 @@ export class DurableRunDriver {
     session.context = createLoopContext({ ...plan, ...context, scope, runId: claim.runId, conversationId: claim.conversationId,
       model: state.model, maxModelCalls: state.maxModelCalls, maxOutputTokens: state.maxOutputTokens, limits: state.limits, deadlineAt: state.deadlineAt,
       history: { scope, conversationId: claim.conversationId, messages: session.checkpoint.history },
+      ...optionalInheritedTools(loaded.value.inheritedTools),
       signal: guard.controller.signal, resume: { budget: state.budget, modelCalls: state.modelCalls, reports: state.reports, ...resumeContext(state) },
     }, { ...loopDependencies(runDeps, isolated), policy: { decide: (tool, call) => policy(session, tool, call),
       rejection: (tool, call) => policyRejection(session, tool, call) },
@@ -120,6 +121,10 @@ export class DurableRunDriver {
     state.model = binding.model;
     return { ...this.deps, provider: binding.provider, model: binding.gateway };
   }
+}
+
+function optionalInheritedTools(inheritedTools: readonly string[] | undefined) {
+  return inheritedTools === undefined ? {} : { inheritedTools };
 }
 
 function deliveryState(checkpoint: import('../../contracts/state/checkpoints.js').RunCheckpoint,

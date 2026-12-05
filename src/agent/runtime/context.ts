@@ -20,18 +20,19 @@ function contextState(input: RunLoopInput) {
   return { contextCheckpoint: checkpoint };
 }
 
+function resumeDiscovery(input: RunLoopInput) {
+  const saved = input.resume?.toolDiscovery;
+  if (saved?.exchanges === undefined) return saved;
+  return { ...saved, exchanges: saved.exchanges.filter(e => input.history.messages.some(m => m.id === e.afterMessageId)) };
+}
+
 function discoveryFor(input: RunLoopInput) {
-  const legacy = input.resume !== undefined && input.resume.modelCalls > 0 && input.resume.toolDiscovery === undefined;
-  const resumeDiscovery = input.resume?.toolDiscovery;
-  let filteredDiscovery = resumeDiscovery;
-  if (resumeDiscovery?.exchanges) {
-    filteredDiscovery = {
-      ...resumeDiscovery,
-      exchanges: resumeDiscovery.exchanges.filter(e => input.history.messages.some(m => m.id === e.afterMessageId))
-    };
-  }
-  const discovery = new ToolDiscovery(input.tools, input.scope, input.runId, legacy ? { mode: 'off' } : input.toolDiscovery, filteredDiscovery);
-  return discovery;
+  const resume = input.resume;
+  const legacy = resume !== undefined && resume.modelCalls > 0 && resume.toolDiscovery === undefined;
+  const saved = resumeDiscovery(input);
+  const fresh = saved === undefined && (resume?.modelCalls ?? 0) === 0;
+  return new ToolDiscovery(input.tools, input.scope, input.runId, legacy ? { mode: 'off' } : input.toolDiscovery,
+    saved, fresh ? input.history.messages : undefined, fresh ? input.inheritedTools : undefined);
 }
 
 /** Server-owned working context; never reconstruct this object from client JSON. */

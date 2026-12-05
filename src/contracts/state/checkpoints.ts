@@ -59,6 +59,7 @@ export interface RunCheckpoint {
   /** Events with sequence <= this are part of the snapshot; stream from here. */
   readonly lastEventSequence: number;
   readonly execution?: { readonly revision: number; readonly state: import('../messages/json.js').JsonObject };
+  readonly inheritedTools?: readonly string[];
 }
 
 export interface CheckpointReader {

@@ -22,6 +22,7 @@ import { owner } from '../postgres/fixtures.js';
 import { eventPayload } from '../../../src/application/events/payload.js';
 import type { ReplayItem } from '../../../src/contracts/events/replay.js';
 import { runView } from '../../../src/application/api/projection.js';
+import { TOOL_SEARCH_NAME } from '../../../src/contracts/discovery/state.js';
 
 const conversationId = parseId('conversation', 'conv-e2e');
 const runId = parseId('run', 'run-e2e');
@@ -125,5 +126,55 @@ test('provider authentication failure survives worker execution and SQLite reope
       const snapshot = runView(owner, checkpoint.value, { issue: () => 'cursor', read: () => '0' });
       assert.deepEqual(snapshot.reason, publicEvent.reason);
     } finally { await reopened.end(); }
+  } finally { await pool.end(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('SQLite checkpoint inherits exact active discovery snapshot across runs in the same conversation only', async () => {
+  const dir = await mkdtemp(path.join(process.cwd(), 'sqlite-inherit-'));
+  const pool = new SqlitePool({ engine: path.join(dir, 'engine.db') });
+  try {
+    await setup(pool);
+    const run2Id = parseId('run', 'run-inherit-2');
+    const otherConv = parseId('conversation', 'conv-isolated');
+    const otherRun = parseId('run', 'run-isolated');
+    const extraRef = { ...tool, name: 'extra' };
+    const frames: ModelResult[] = [
+      callsOf(['s1', TOOL_SEARCH_NAME, { query: 'lookup' }]), callsOf(['s2', TOOL_SEARCH_NAME, { query: 'extra' }]),
+      callsOf(['c1', 'extra']), finalText('Run 1 done'),
+      finalText('Run 2 done'), finalText('Other done'),
+    ];
+    const model = new ScriptedModel(frames.map(result => ({ result })), clock);
+    const runner = createSqliteDurableRunDriver(pool, { model, mcp: new StubMcp(() => success({})), clock, ids, validator: acceptAll,
+      policy: { decide: () => 'execute' }, provider: 'scripted', leaseMs: 3000, heartbeatMs: 300,
+      configure: async scope => ({ model: 'scripted-test', maxModelCalls: 8, maxOutputTokens: 100, limits: { maxDurationMs: 15000 },
+        toolDiscovery: { mode: 'on' }, tools: [
+          { alias: 'extra', context: { scope, connection: { id: tool.connectionId, serverId: tool.serverId } }, definition: { ref: extraRef, inputSchema: { type: 'object' } } },
+          { alias: 'lookup', context: { scope, connection: { id: tool.connectionId, serverId: tool.serverId } }, definition: { ref: tool, inputSchema: { type: 'object' } } },
+        ] }) });
+    await runner.runOnce('w1');
+    assert.ok((await new SqliteRunStore(pool).create(owner, { id: run2Id, conversationId, at: clock.now(), events: [] })).ok);
+    assert.ok((await new SqliteMessageStore(pool).append(owner, conversationId, { at: clock.now(), expectedRevision: 5,
+      messages: [parseMessage({ id: 'p2', role: 'user', content: [{ type: 'text', text: 'Next' }] })] })).ok);
+    await runner.runOnce('w2');
+    assert.deepEqual(model.requests[4]?.tools.map(t => t.name).slice(0, 3), [TOOL_SEARCH_NAME, 'lookup', 'extra'],
+      'exact activation order [lookup, extra] survives even though lookup was never called and catalog lists extra first');
+    await new SqliteConversationStore(pool).create(owner, { id: otherConv, at: clock.now() });
+    await new SqliteRunStore(pool).create(owner, { id: otherRun, conversationId: otherConv, at: clock.now(), events: [] });
+    await new SqliteMessageStore(pool).append(owner, otherConv, { at: clock.now(), expectedRevision: 1,
+      messages: [parseMessage({ id: 'p3', role: 'user', content: [{ type: 'text', text: 'Isolated' }] })] });
+    await runner.runOnce('w3');
+    assert.deepEqual(model.requests[5]?.tools.map(t => t.name).slice(0, 1), [TOOL_SEARCH_NAME]);
+    assert.equal(model.requests[5]?.tools.some(t => t.name === 'lookup' || t.name === 'extra'), false);
+    const run2Empty = parseId('run', 'run-empty-mid');
+    const run3Id = parseId('run', 'run-inherit-3');
+    await pool.query(`INSERT INTO viper_engine.runs (id,actor_id,app_id,tenant_key,conversation_id,status,created_at_ms,updated_at_ms)
+      VALUES (?, 'actor-a', 'app-a', '', ?, 'failed', ?, ?)`, [run2Empty, conversationId, clock.now() + 1, clock.now() + 1]);
+    await pool.query(`INSERT INTO viper_engine.runtime_checkpoints (run_id,actor_id,app_id,tenant_key,revision,state)
+      VALUES (?, 'actor-a', 'app-a', '', 1, '{"version":1,"phase":"model","model":"m","maxModelCalls":1,"maxOutputTokens":1,"limits":{"maxDurationMs":1000,"maxSteps":1,"maxToolCalls":1,"maxRepeatedToolCalls":1,"maxTotalTokens":1000,"maxModelOutputBytes":1000,"maxToolOutputBytes":1000},"deadlineAt":9999999999999,"budget":{"steps":0,"toolCalls":0,"corrections":0,"modelOutputBytes":0,"toolOutputBytes":0,"repeated":[],"calls":[],"uncertain":[]},"modelCalls":0,"reports":[],"stepIndex":0,"modelPending":false}')`,
+    [run2Empty]);
+    assert.ok((await new SqliteRunStore(pool).create(owner, { id: run3Id, conversationId, at: clock.now() + 2, events: [] })).ok);
+    const cp3 = await new SqliteCheckpointReader(pool).load(owner, run3Id);
+    assert.ok(cp3.ok);
+    assert.deepEqual(cp3.value.inheritedTools, ['lookup', 'extra'], 'skips an early-failed run lacking toolDiscovery');
   } finally { await pool.end(); await rm(dir, { recursive: true, force: true }); }
 });

@@ -43,9 +43,11 @@ export async function prepareModelContext(context: StepContext, stepId: StepId, 
   const provider = deps.contextEvidence;
   const evidence = closing || provider === undefined ? [] : await context.control.call(signal => provider(
     { scope: input.scope, conversationId: input.conversationId, runId: input.runId }, { signal }));
+  const stableToolCount = closing ? undefined : context.discovery.stableToolCount;
   const source = { scope: input.scope, conversationId: input.conversationId, runId: input.runId, stepId, modelCallId,
     model: input.model, maxOutputTokens: closing ? closingOutputAllowance(context) : outputAllowance(context),
     tools: await modelTools(context, closing),
+    ...(stableToolCount === undefined ? {} : { stableToolCount }),
     history: { ...input.history, messages: state.history }, instructions: modelInstructions(context, closing), evidence,
     discoveryExchanges: context.discovery.exchanges, deadlineAt: context.control.deadlineAt };
   if (input.context === undefined) return assembleContext(source, deps.model.capabilities, deps.clock.now());

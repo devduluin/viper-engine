@@ -4,8 +4,8 @@ import { parseJsonObject } from '../../../contracts/messages/json.js';
 import type { CheckpointReader, RunCheckpoint } from '../../../contracts/state/checkpoints.js';
 import { stateConflict, stateOk } from '../../../contracts/state/result.js';
 import type { StateResult } from '../../../contracts/state/result.js';
-import { checkpointHistoryStart, historyBubbleLimit } from '../postgres/checkpoint-reader.js';
-import { asRow, integer, text } from '../postgres/rows.js';
+import { checkpointExtras, checkpointHistoryStart, firstInheritedTools, historyBubbleLimit } from '../postgres/checkpoint-reader.js';
+import { asRow, integer, ownerColumns, text } from '../postgres/rows.js';
 import { decodeRunUsage } from '../postgres/run-usage.js';
 import { withSnapshot } from '../postgres/sql-client.js';
 import type { SqlPool, SqlQueryable } from '../postgres/sql-client.js';
@@ -28,6 +28,18 @@ function executionState(row: unknown) {
   return { revision: integer(saved, 'revision'), state: parseJsonObject(JSON.parse(text(saved, 'state'))) };
 }
 
+async function priorDiscoveryTools(tx: SqlQueryable, scope: TrustedScope, conversationId: string, runId: RunId, active: boolean) {
+  if (!active) return undefined;
+  const result = await tx.query(
+    `SELECT rc.state FROM viper_engine.runs r
+     JOIN viper_engine.runtime_checkpoints rc ON rc.run_id = r.id
+     WHERE r.conversation_id = ? AND r.id <> ? AND r.actor_id = ? AND r.app_id = ? AND r.tenant_key = ?
+     ORDER BY r.created_at_ms DESC, r.id DESC LIMIT 10`,
+    [conversationId, runId, ...ownerColumns(scope)],
+  );
+  return firstInheritedTools(result.rows, raw => parseJsonObject(JSON.parse(String(raw))));
+}
+
 export class SqliteCheckpointReader implements CheckpointReader {
   constructor(private readonly pool: SqlPool, private readonly clock: () => number = Date.now, private readonly historyLimit?: number) {}
 
@@ -46,6 +58,7 @@ export class SqliteCheckpointReader implements CheckpointReader {
       }
       const execution = (await tx.query('SELECT revision, state FROM viper_engine.runtime_checkpoints WHERE run_id = ?', [runId])).rows[0];
       const saved = executionState(execution);
+      const inheritedTools = await priorDiscoveryTools(tx, scope, run.conversationId, runId, saved?.state['toolDiscovery'] === undefined);
       const cutoff = await checkpointHistoryStart(tx, run.conversationId, runId, limit, saved?.state);
       const messages = await tx.query('SELECT * FROM viper_engine.messages WHERE conversation_id = $1 AND position >= $2 ORDER BY position', [run.conversationId, cutoff]);
       const calls = await tx.query('SELECT * FROM viper_engine.tool_calls WHERE run_id = ? ORDER BY created_at_ms, id LIMIT ?', [runId, max + 1]);
@@ -57,7 +70,7 @@ export class SqliteCheckpointReader implements CheckpointReader {
         history: Object.freeze(stored.map(row => row.message)),
         runMessageIds: Object.freeze(stored.filter(row => row.runId === runId).map(row => row.message.id)),
         toolCalls: Object.freeze(calls.rows.map(callRecord)), approvals: Object.freeze(approvals.rows.map(decodeApproval)),
-        ...(saved === undefined ? {} : { execution: Object.freeze(saved) }),
+        ...checkpointExtras(saved, inheritedTools),
       }));
     });
   }

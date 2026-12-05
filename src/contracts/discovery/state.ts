@@ -30,12 +30,15 @@ function exchange(value: unknown): DiscoveryExchange {
   if (result.role !== 'tool' || result.toolCallId !== assistant.toolCalls[0].id || result.outcome !== 'success') throw new Error('Invalid discovery result');
   return Object.freeze({ afterMessageId: parseId('message', data['afterMessageId']), assistant, result });
 }
+export function maxActiveTools(settings: ToolDiscoveryConfig): number {
+  return Math.min(settings.catalogMaxTools, Math.max(256, settings.searchTopK * settings.maxSearchCalls));
+}
 export function parseToolDiscoveryState(value: unknown): ToolDiscoveryState {
   const input = parseJsonObject(value); const settings = resolveToolDiscovery(parseJsonObject(input['settings']));
   const searches = searchCount(input['searches'], settings);
   if (input['version'] !== 1 || typeof input['enabled'] !== 'boolean') throw new Error('Invalid discovery state');
   validateMode(settings, input['enabled']);
-  const active = boundedArray(input['active'], settings.searchTopK * settings.maxSearchCalls);
+  const active = boundedArray(input['active'], maxActiveTools(settings));
   const exchanges = boundedArray(input['exchanges'], Math.min(settings.maxSearchCalls, searches));
   const entries = active.map(value => { const row = parseJsonObject(value); return Object.freeze({ alias: text(row['alias']), key: text(row['key'], 2048) }); });
   if (new Set(entries.map(item => item.alias)).size !== entries.length) throw new Error('Duplicate active tool');

@@ -121,7 +121,7 @@ export function toAnthropicParams(
   const { system, messages } = toMessages(request, cache);
   return {
     model: request.model, max_tokens: request.maxOutputTokens, messages: anchorHistory(messages, settings.promptCache),
-    ...cachedPrefix(system, request.tools.map(tool), settings.promptCache),
+    ...cachedPrefix(system, request.tools.map(tool), settings.promptCache, request.stableToolCount),
     thinking: { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } },
     output_config: {
       effort: settings.effort,

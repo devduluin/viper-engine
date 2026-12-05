@@ -3,6 +3,8 @@ import { ASK_USER } from '../../../src/agent/runtime/ask-user.js';
 import { test } from 'node:test';
 import { harness, run, callsOf, finalText, runtimeTool, StubMcp, success } from '../runtime/harness.js';
 import { TOOL_SEARCH_NAME } from '../../../src/contracts/discovery/state.js';
+import { parseMessage } from '../../../src/contracts/messages/parse-message.js';
+import { testContext } from '../../support/agent/setup.js';
 
 test('search loads selected schemas without MCP dispatch or canonical history pollution', async () => {
   const mcp = new StubMcp(() => success({ done: true }));
@@ -67,4 +69,26 @@ test('excess discovery calls stop under a durable search ceiling without MCP sid
     callsOf(['search-2', TOOL_SEARCH_NAME, { query: 'save' }])], mcp, { input: { toolDiscovery: { mode: 'on', maxSearchCalls: 1 } } });
   const result = await run(h); assert.equal(result.reason, 'tool_search_limit'); assert.equal(result.modelCalls, 2);
   assert.equal(mcp.calls.length, 0);
+});
+
+test('follow-up run inherits prior active tools on the first model call so tools do not change on step 2', async () => {
+  const mcp = new StubMcp(() => success({ ok: true }));
+  const base = testContext();
+  const prior = [
+    ...base.history.messages,
+    parseMessage({ id: 'a1', role: 'assistant', content: [], toolCalls: [{ id: 'c1', name: 'margin__journal', arguments: {} }] }),
+    parseMessage({ id: 't1', role: 'tool', toolCallId: 'c1', outcome: 'success', content: [{ type: 'text', text: 'ok' }] }),
+    parseMessage({ id: 'u2', role: 'user', content: [{ type: 'text', text: 'next' }] }),
+  ];
+  const h = harness([callsOf(['c2', 'margin__journal', {}]), finalText('Done')], mcp, {
+    input: {
+      tools: [runtimeTool('margin__journal'), runtimeTool('workin__payroll')],
+      toolDiscovery: { mode: 'on', pinned: ['workin__payroll'] },
+      history: { ...base.history, messages: prior },
+    },
+  });
+  const result = await run(h);
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(h.model.requests[0]?.tools.map(tool => tool.name), [TOOL_SEARCH_NAME, 'workin__payroll', 'margin__journal', ASK_USER]);
+  assert.deepEqual(h.model.requests[1]?.tools, h.model.requests[0]?.tools);
 });

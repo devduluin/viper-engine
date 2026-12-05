@@ -6,7 +6,10 @@ import { setupRun, driver, clock } from './durable-fixtures.js';
 import { callsOf, finalText } from '../../unit/runtime/harness.js';
 import { TOOL_SEARCH_NAME } from '../../../src/contracts/discovery/state.js';
 import { owner, stores } from './fixtures.js';
+import { parseId } from '../../../src/contracts/identity/ids.js';
+import { parseMessage } from '../../../src/contracts/messages/parse-message.js';
 import { PostgresCheckpointReader } from '../../../src/adapters/persistence/postgres/checkpoint-reader.js';
+import { PostgresMessageStore } from '../../../src/adapters/persistence/postgres/message-store.js';
 import type { DurableDriverDependencies } from '../../../src/application/durable/types.js';
 
 test('discovery checkpoint survives restart/config changes and real approval still binds the underlying MCP call', async () => {
@@ -66,3 +69,39 @@ test('a direct call to an authorized unloaded alias runs once durably; an unknow
     assert.ok(state?.active?.some(item => item.alias === 'lookup'), 'the loaded tool is checkpointed for resume');
   } finally { await db.drop(); }
 });
+
+test('Postgres checkpoint inherits exact active discovery snapshot across runs, skipping empty intermediates', async () => {
+  const db = await createDatabase();
+  try {
+    const seeded = await setupRun(db.pool, 'pg-inherit');
+    const extraRef = { ...toolWith(seeded.tool, 'extra'), name: 'extra' };
+    const toolsFor = (scope: typeof owner) => [
+      { alias: 'extra', context: { scope, connection: { id: seeded.tool.connectionId, serverId: seeded.tool.serverId } }, definition: { ref: extraRef, inputSchema: { type: 'object' } } },
+      { alias: 'lookup', context: { scope, connection: { id: seeded.tool.connectionId, serverId: seeded.tool.serverId } }, definition: { ref: seeded.tool, inputSchema: { type: 'object' } } },
+    ];
+    const run1 = await driver(db.pool, [
+      callsOf(['s1', TOOL_SEARCH_NAME, { query: 'lookup' }]), callsOf(['s2', TOOL_SEARCH_NAME, { query: 'extra' }]),
+      finalText('Run 1 done'), finalText('Run 3 done'),
+    ], { configure: async scope => ({ model: 'scripted-test', maxModelCalls: 8, maxOutputTokens: 100, limits: { maxDurationMs: 15000 },
+      toolDiscovery: { mode: 'on' }, tools: toolsFor(scope) }) });
+    const r1 = await run1.driver.runOnce('w1');
+    assert.ok(r1.kind === 'settled' && r1.status === 'completed');
+    const s = stores(db.pool);
+    const emptyRunId = parseId('run', 'run-pg-empty');
+    const run3Id = parseId('run', 'run-pg-3');
+    assert.ok((await s.runs.create(owner, { id: emptyRunId, conversationId: seeded.conversationId, at: clock.now() + 1, events: [] })).ok);
+    await db.pool.query(`UPDATE viper_engine.runs SET status = 'failed' WHERE id = $1`, [emptyRunId]);
+    await db.pool.query(`INSERT INTO viper_engine.runtime_checkpoints (run_id,actor_id,app_id,tenant_key,revision,state)
+      VALUES ($1, $2, $3, '', 1, '{"version":1}'::jsonb)`, [emptyRunId, owner.actorId, owner.appId]);
+    assert.ok((await s.runs.create(owner, { id: run3Id, conversationId: seeded.conversationId, at: clock.now() + 2, events: [] })).ok);
+    assert.ok((await new PostgresMessageStore(db.pool).append(owner, seeded.conversationId, { expectedRevision: 3, at: clock.now() + 2,
+      messages: [parseMessage({ id: 'pg-p3', role: 'user', content: [{ type: 'text', text: 'Next' }] })] })).ok);
+    const r3 = await run1.driver.runOnce('w3');
+    assert.ok(r3.kind === 'settled' && r3.status === 'completed');
+    assert.deepEqual(run1.model.requests[3]?.tools.map(t => t.name).slice(0, 3), [TOOL_SEARCH_NAME, 'lookup', 'extra']);
+  } finally { await db.drop(); }
+});
+
+function toolWith<T extends object>(base: T, name: string): T {
+  return { ...base, name };
+}

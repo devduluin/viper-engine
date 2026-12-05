@@ -7,11 +7,12 @@ import type { StateResult } from '../../../contracts/state/result.js';
 import { MESSAGE_COLUMNS, storedMessage } from './message-rows.js';
 import { NOT_FOUND } from './run-lock.js';
 import {
-  APPROVAL_COLUMNS, approvalRecord, asRow, integer, RUN_COLUMNS, runRecord, TOOL_CALL_COLUMNS, toolCallRecord,
+  APPROVAL_COLUMNS, approvalRecord, asRow, integer, ownerColumns, RUN_COLUMNS, runRecord, TOOL_CALL_COLUMNS, toolCallRecord,
 } from './rows.js';
 import type { SqlPool, SqlQueryable } from './sql-client.js';
 import { withSnapshot } from './sql-client.js';
 import { parseJsonObject } from '../../../contracts/messages/json.js';
+import type { JsonObject } from '../../../contracts/messages/json.js';
 import { runUsage } from './run-usage.js';
 
 const DEFAULT_MAX_MESSAGES = 10_000;
@@ -68,6 +69,52 @@ function executionState(row: unknown) {
   return { revision: integer(saved, 'revision'), state: parseJsonObject(saved['state']) };
 }
 
+export function checkpointExtras(
+  saved: { readonly revision: number; readonly state: JsonObject } | undefined,
+  inheritedTools: readonly string[] | undefined,
+) {
+  return {
+    ...(saved === undefined ? {} : { execution: Object.freeze(saved) }),
+    ...(inheritedTools === undefined ? {} : { inheritedTools }),
+  };
+}
+
+function activeAlias(item: unknown): string | undefined {
+  if (item === null || typeof item !== 'object' || Array.isArray(item)) return undefined;
+  const alias = (item as Record<string, unknown>)['alias'];
+  return typeof alias === 'string' && alias.length > 0 ? alias : undefined;
+}
+
+export function inheritedDiscoveryTools(row: unknown, decode: (raw: unknown) => JsonObject): readonly string[] | undefined {
+  if (row === undefined) return undefined;
+  const discovery = decode(asRow(row)['state'])['toolDiscovery'];
+  if (discovery === null || typeof discovery !== 'object' || Array.isArray(discovery)) return undefined;
+  const active = (discovery as Record<string, unknown>)['active'];
+  if (!Array.isArray(active)) return undefined;
+  const aliases = active.map(activeAlias).filter((alias): alias is string => alias !== undefined);
+  return aliases.length > 0 ? Object.freeze(aliases) : undefined;
+}
+
+export function firstInheritedTools(rows: readonly unknown[], decode: (raw: unknown) => JsonObject): readonly string[] | undefined {
+  for (const row of rows) {
+    const aliases = inheritedDiscoveryTools(row, decode);
+    if (aliases !== undefined) return aliases;
+  }
+  return undefined;
+}
+
+async function priorDiscoveryTools(tx: SqlQueryable, scope: TrustedScope, conversationId: string, runId: RunId, active: boolean) {
+  if (!active) return undefined;
+  const result = await tx.query(
+    `SELECT rc.state FROM viper_engine.runs r
+     JOIN viper_engine.runtime_checkpoints rc ON rc.run_id = r.id
+     WHERE r.conversation_id = $1 AND r.id <> $2 AND r.actor_id = $3 AND r.app_id = $4 AND r.tenant_key = $5
+     ORDER BY r.created_at DESC, r.id DESC LIMIT 10`,
+    [conversationId, runId, ...ownerColumns(scope)],
+  );
+  return firstInheritedTools(result.rows, raw => parseJsonObject(raw));
+}
+
 /**
  * Resume snapshot in one REPEATABLE READ transaction: run state, full conversation history,
  * the run's tool-call ledger and approvals, and the event cursor all reflect the same instant.
@@ -92,6 +139,7 @@ export class PostgresCheckpointReader implements CheckpointReader {
       // One SQL connection: sequential queries retain the snapshot without pg's deprecated query queue.
       const execution = await tx.query('SELECT revision, state FROM viper_engine.runtime_checkpoints WHERE run_id = $1', [runId]);
       const saved = executionState(execution.rows[0]);
+      const inheritedTools = await priorDiscoveryTools(tx, scope, run.conversationId, runId, saved?.state['toolDiscovery'] === undefined);
       const cutoff = await checkpointHistoryStart(tx, run.conversationId, runId, bubbleLimit, saved?.state);
       const messages = await tx.query(`SELECT ${MESSAGE_COLUMNS} FROM viper_engine.messages WHERE conversation_id = $1 AND position >= $2 ORDER BY position`, [run.conversationId, cutoff]);
       const calls = await tx.query(`SELECT ${TOOL_CALL_COLUMNS} FROM viper_engine.tool_calls WHERE run_id = $1 ORDER BY created_at, id LIMIT $2`, [runId, max + 1]);
@@ -105,7 +153,7 @@ export class PostgresCheckpointReader implements CheckpointReader {
         toolCalls: Object.freeze(calls.rows.map(toolCallRecord)),
         approvals: Object.freeze(approvals.rows.map(approvalRecord)),
         lastEventSequence: integer(asRow(runRow.rows[0]), 'last_event_sequence'),
-        ...(saved === undefined ? {} : { execution: Object.freeze(saved) }),
+        ...checkpointExtras(saved, inheritedTools),
       }));
     });
   }

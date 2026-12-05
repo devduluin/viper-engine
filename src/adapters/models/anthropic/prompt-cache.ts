@@ -20,16 +20,23 @@ export interface CachedPrefix {
  * - the top-level automatic breakpoint caches the growing tail (history, tool results).
  * Every marker uses the same TTL, so the "longer TTL first" rule always holds.
  */
-export function cachedPrefix(system: readonly string[], tools: readonly BetaTool[], cache: PromptCacheSettings | undefined): CachedPrefix {
+function toolMarkerIndex(length: number, stableToolCount: number | undefined): number {
+  if (stableToolCount !== undefined && stableToolCount >= 1 && stableToolCount <= length) return stableToolCount - 1;
+  return length - 1;
+}
+
+export function cachedPrefix(
+  system: readonly string[], tools: readonly BetaTool[], cache: PromptCacheSettings | undefined, stableToolCount?: number,
+): CachedPrefix {
   const plain: CachedPrefix = {
     ...(system.length === 0 ? {} : { system: system.join('\n\n') }),
     ...(tools.length === 0 ? {} : { tools: [...tools] }),
   };
   if (cache === undefined) return plain;
   const marker: BetaCacheControlEphemeral = { type: 'ephemeral', ttl: cache.ttl };
-  const last = tools.length - 1;
+  const mark = toolMarkerIndex(tools.length, stableToolCount);
   return {
-    ...(tools.length === 0 ? {} : { tools: tools.map((tool, index) => (index === last ? { ...tool, cache_control: marker } : tool)) }),
+    ...(tools.length === 0 ? {} : { tools: tools.map((tool, index) => (index === mark ? { ...tool, cache_control: marker } : tool)) }),
     ...(system.length === 0 ? {} : { system: system.map((text, index): BetaTextBlockParam =>
       (index === 0 ? { type: 'text', text, cache_control: marker } : { type: 'text', text })) }),
     cache_control: marker,

@@ -52,6 +52,7 @@ export function assembleContext(input: ContextInput, capabilities: ModelCapabili
     scope: input.scope, conversationId: input.conversationId, runId: input.runId,
     stepId: input.stepId, modelCallId: input.modelCallId, model: input.model,
     maxOutputTokens: input.maxOutputTokens, messages, tools,
+    ...(input.stableToolCount === undefined ? {} : { stableToolCount: input.stableToolCount }),
     ...(input.deadlineAt === undefined ? {} : { deadlineAt: input.deadlineAt }),
     ...(input.responseSchema === undefined ? {} : { responseSchema: parseJsonObject(input.responseSchema) }),
   });
