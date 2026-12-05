@@ -3,12 +3,18 @@ import type { RunStop } from './types.js';
 import type { Message } from '../../contracts/messages/message.js';
 
 export const BUDGET_CLOSING_NOTICE = 'token_budget_closing';
+export const STEP_CLOSING_NOTICE = 'step_limit';
+export type ClosingNotice = typeof BUDGET_CLOSING_NOTICE | typeof STEP_CLOSING_NOTICE;
 
-function isBudgetClosingAnswer(answer: Message | undefined): boolean {
-  if (answer?.role !== 'assistant' || answer.toolCalls !== undefined) return false;
-  return answer.content.some(block => block.type === 'json'
-    && block.data !== null && typeof block.data === 'object'
-    && 'viperRunNotice' in block.data && block.data.viperRunNotice === BUDGET_CLOSING_NOTICE);
+function marker(block: Message['content'][number]): ClosingNotice | undefined {
+  if (block.type !== 'json' || block.data === null || typeof block.data !== 'object' || !('viperRunNotice' in block.data)) return undefined;
+  const notice = block.data.viperRunNotice;
+  return notice === BUDGET_CLOSING_NOTICE || notice === STEP_CLOSING_NOTICE ? notice : undefined;
+}
+
+function closingNotice(answer: Message | undefined): ClosingNotice | undefined {
+  if (answer?.role !== 'assistant' || answer.toolCalls !== undefined) return undefined;
+  return answer.content.map(marker).find(notice => notice !== undefined);
 }
 
 /**
@@ -47,7 +53,8 @@ export function finalAnswerStop(reports: readonly ToolCallReport[], answer?: Mes
   const succeeded = count('succeeded');
   const failed = count('failed');
   if (count('unknown') > 0) return { status: 'partial', reason: 'unknown_outcome' };
-  if (isBudgetClosingAnswer(answer)) return { status: 'partial', reason: BUDGET_CLOSING_NOTICE };
+  const closing = closingNotice(answer);
+  if (closing !== undefined) return { status: 'partial', reason: closing };
   if (failed > 0 && succeeded === 0) return { status: 'failed', reason: 'tool_failures' };
   if (failed > 0) return unrecoveredFailures(reports) > 0
     ? { status: 'partial', reason: 'tool_failures' } : { status: 'completed', reason: 'recovered_tool_failures' };

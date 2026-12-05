@@ -3,7 +3,7 @@ import type { ModelFailure } from '../../contracts/models/gateway.js';
 import { parseMessage } from '../../contracts/messages/parse-message.js';
 import type { LoopState, StepContext } from './types.js';
 import type { RunStopReason } from './types.js';
-import { BUDGET_CLOSING_NOTICE } from './outcome.js';
+import { BUDGET_CLOSING_NOTICE, STEP_CLOSING_NOTICE } from './outcome.js';
 
 const MAX_OUTPUT_RETRIES = 2;
 /** Waits before retrying a transient provider failure (network, rate limit, overloaded/5xx, timeout). */
@@ -108,7 +108,10 @@ export function limitNotice(context: StepContext, reason: RunStopReason): Messag
   if (reason === 'token_limit') return tokenClosingNotice(context);
   const text = `Pekerjaan dihentikan karena mencapai batas ${label} untuk mode ini. Hasil yang sudah diperoleh tetap tersimpan `
     + 'dan belum dipastikan selesai. Ketik **lanjut** untuk melanjutkan dari titik ini, atau pilih mode yang lebih mendalam.';
-  return parseMessage({ id: context.deps.ids.next('message'), role: 'assistant', content: [{ type: 'text', text }] });
+  const content = reason === 'step_limit' && context.budget.limits.reserveFinalStep
+    ? [{ type: 'json', data: { viperRunNotice: STEP_CLOSING_NOTICE } }, { type: 'text', text }]
+    : [{ type: 'text', text }];
+  return parseMessage({ id: context.deps.ids.next('message'), role: 'assistant', content });
 }
 
 /** Even a provider timeout or an unexpectedly high final charge must leave a user-visible result. */

@@ -12,7 +12,9 @@ export function parseBudgetProfiles(env: Readonly<Record<string, string | undefi
   const mode = (name: BudgetMode): ModeBudget => {
     const prefix = `VIPER_RUN_${name.toUpperCase()}_`;
     const defaults = DEFAULT_BUDGET_PROFILES[name];
+    const steps = env[`${prefix}MAX_STEPS`]?.trim();
     return { maxTotalTokens: value(`${prefix}MAX_TOTAL_TOKENS`, defaults.maxTotalTokens),
+      ...(steps ? { maxSteps: value(`${prefix}MAX_STEPS`, 1) } : {}),
       maxModelCalls: value(`${prefix}MAX_MODEL_CALLS`, defaults.maxModelCalls),
       maxToolCalls: value(`${prefix}MAX_TOOL_CALLS`, defaults.maxToolCalls),
       maxOutputTokens: value(`${prefix}MAX_OUTPUT_TOKENS`, defaults.maxOutputTokens),

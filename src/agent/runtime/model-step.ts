@@ -6,7 +6,7 @@ import { closingOutputAllowance, prepareModelContext } from './prepare-model.js'
 import type { StepContext } from './types.js';
 import { RunInterrupted } from '../policies/control.js';
 import { BudgetExceeded } from '../policies/limits.js';
-import { BUDGET_CLOSING_NOTICE } from './outcome.js';
+import { BUDGET_CLOSING_NOTICE, STEP_CLOSING_NOTICE } from './outcome.js';
 import { TaskTokenAdmissionDenied } from '../policies/token-budget.js';
 import type { TaskTokenUsage } from '../../contracts/state/task-tokens.js';
 import { normalizeDecision, type ModelStep } from './model-decision.js';
@@ -33,11 +33,21 @@ export async function requestDecision(context: StepContext): Promise<ModelStep> 
   const ids = { stepId: deps.ids.next('step'), modelCallId: deps.ids.next('model_call') };
   const checkpoint = state.contextCheckpoint;
   const task = await deps.taskTokens?.();
+  if (context.budget.isFinalStep()) return finalStepDecision(context, ids, task);
   if (task?.closing) throw new BudgetExceeded('token_limit');
   const work = await workDecision(context, ids, task);
   if (work !== undefined) return work;
   restoreContext(context, checkpoint);
   return closingDecision(context, ids, await deps.taskTokens?.());
+}
+
+async function finalStepDecision(context: StepContext, ids: CallId, task: TaskTokenUsage | undefined): Promise<ModelStep> {
+  try {
+    return await closingDecision(context, ids, task);
+  } catch (error) {
+    if (error instanceof BudgetExceeded) throw new BudgetExceeded('step_limit');
+    throw error;
+  }
 }
 
 function restoreContext(context: StepContext, checkpoint: ContextCheckpoint | undefined) {
@@ -147,5 +157,6 @@ function closeDecision(context: StepContext, result: ModelResult): ModelStep {
   const step = normalizeDecision(context, result.decision);
   if (step.kind !== 'decision' || step.decision.kind !== 'final') throw new BudgetExceeded('token_limit');
   return { ...step, assistant: { ...step.assistant,
-    content: [{ type: 'json', data: { viperRunNotice: BUDGET_CLOSING_NOTICE } }, ...step.assistant.content] } };
+    content: [{ type: 'json', data: { viperRunNotice: context.budget.isFinalStep() ? STEP_CLOSING_NOTICE : BUDGET_CLOSING_NOTICE } },
+      ...step.assistant.content] } };
 }

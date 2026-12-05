@@ -57,7 +57,8 @@ async function guardedStep(context: StepContext): Promise<RunStop | undefined> {
 async function withLimitNotice(context: StepContext, stop: RunStop): Promise<RunStop> {
   const notice = limitNotice(context, stop.reason);
   if (notice !== undefined) await appendRuntimeMessages(context, [notice]);
-  return stop.reason === 'token_limit' && notice !== undefined ? { ...stop, status: 'partial' } : stop;
+  const closingLimit = stop.reason === 'token_limit' || (stop.reason === 'step_limit' && context.budget.limits.reserveFinalStep);
+  return closingLimit && notice !== undefined ? { ...stop, status: 'partial' } : stop;
 }
 
 function preflight(context: StepContext): RunStop | undefined {

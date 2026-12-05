@@ -25,6 +25,7 @@ export function runBudgetSelector(pool: SqlPool, options: ViperEngineOptions, li
     return { maxModelCalls: cap(profile.maxModelCalls, options.maxModelCalls),
       maxOutputTokens: cap(profile.maxOutputTokens, options.maxOutputTokens),
       limits: { ...limits, maxTotalTokens,
+        ...(profile.maxSteps === undefined ? {} : { maxSteps: cap(profile.maxSteps, caps.maxSteps), reserveFinalStep: true }),
         maxToolCalls: cap(profile.maxToolCalls, caps.maxToolCalls), maxDurationMs: cap(profile.maxDurationMs, caps.maxDurationMs) } };
   };
 }

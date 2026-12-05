@@ -13,13 +13,14 @@ import { resolveContextBudget, type ContextBudget } from '../../contracts/contex
 export function closingOutputAllowance(context: StepContext): number {
   return Math.min(context.input.maxOutputTokens, 1024);
 }
-const CLOSE_NOTICE = 'The token budget for this task is nearly exhausted. Give the user a concise final answer now in their language. '
+const CLOSE_NOTICE = 'Give the user a concise final answer now in their language. '
   + 'Report only work and results supported by the conversation, distinguish unfinished or unverified work, and suggest concrete next steps. '
   + 'Do not claim the task is complete if it is unfinished. Do not ask a blocking question or call tools.';
 
 function modelInstructions(context: StepContext, closing: boolean) {
+  const limit = context.budget.isFinalStep() ? 'The step limit for this run has been reached.' : 'The token budget for this task is nearly exhausted.';
   const notice = closing
-    ? [parseMessage({ id: context.deps.ids.next('message'), role: 'system', content: [{ type: 'text', text: CLOSE_NOTICE }] })]
+    ? [parseMessage({ id: context.deps.ids.next('message'), role: 'system', content: [{ type: 'text', text: `${limit} ${CLOSE_NOTICE}` }] })]
     : recoveryInstructions(context);
   return [...(context.input.instructions ?? []), ...notice];
 }
