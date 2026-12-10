@@ -14,11 +14,11 @@ import { assertContextCheckpoint } from './checkpoint.js';
 import { assertMessageHistory } from '../../contracts/messages/history.js';
 import { withDiscoveryExchanges } from './transient.js';
 import { measuredBytes, projectMedia } from './media.js';
-import { compactIntraTurn, intraTurnPlan, replayIntraTurn } from './intra-turn.js';
+import { compactInheritedToolResults, compactIntraTurn, intraTurnPlan, replayIntraTurn } from './intra-turn.js';
 import { inheritedHistoryCut } from './inherited-history.js';
 
 interface Selection { readonly request: ModelRequest; readonly covered: number; readonly digest: string; readonly excerpt: string }
-type ProjectObservations = (messages: readonly Message[]) => readonly Message[];
+type ProjectObservations = (messages: readonly Message[], request: ModelRequest) => readonly Message[];
 const bytes = measuredBytes;
 function fits(request: ModelRequest, budget: ContextBudget): boolean {
   return bytes(request) <= budget.maxInputBytes && estimateContextText(request).tokens + request.maxOutputTokens + budget.framingReserveTokens <= budget.windowTokens;
@@ -128,8 +128,9 @@ function compactRetained(selection: Selection, retained: readonly Message[], pro
   const target = aggressive ? budget : withHeadroom(budget, selection.request.maxOutputTokens, PROACTIVE_HEADROOM);
   const request = candidateFits(selection.request, target) ? selection.request
     : compactIntraTurn(selection.request, ids, target, candidateFits, aggressive)
-      ?? (aggressive ? undefined : compactIntraTurn(selection.request, ids,
-        withHeadroom(budget, selection.request.maxOutputTokens, FALLBACK_PROACTIVE_HEADROOM), candidateFits, false));
+      ?? (aggressive ? undefined
+        : compactIntraTurn(selection.request, ids, withHeadroom(budget, selection.request.maxOutputTokens, FALLBACK_PROACTIVE_HEADROOM), candidateFits, false)
+          ?? compactIntraTurn(selection.request, ids, budget, candidateFits, false));
   return request === undefined ? undefined : { ...selection, request };
 }
 
@@ -138,7 +139,7 @@ function projectedFit(projection: ProjectObservations | undefined, contentTypes:
   const project = (raw: ModelRequest): ModelRequest => {
     const cached = views.get(raw);
     if (cached !== undefined) return cached;
-    const view = { ...raw, messages: projectMedia(projection?.(raw.messages) ?? raw.messages, contentTypes) };
+    const view = { ...raw, messages: projectMedia(projection?.(raw.messages, raw) ?? raw.messages, contentTypes) };
     views.set(raw, view);
     return view;
   };
@@ -153,6 +154,19 @@ function initialSelection(input: ContextInput, full: ModelRequest, budget: Conte
   const first = candidate(input, full, input.history.messages, cut, budget);
   return fit(first.request, proactive) ? first : undefined;
 }
+
+function compactColdHistory(history: readonly Message[], selection: Selection, preserve: MessageId,
+  budget: ContextBudget, proactive: ContextBudget, fit: typeof fits): Selection {
+  if (fit(selection.request, proactive)) return selection;
+  const recent = historyTurns(history, preserve).at(-budget.recentTurns)?.start ?? 0;
+  const active = history.findIndex(message => message.id === preserve);
+  const eligible = new Set(history.slice(selection.covered, Math.min(recent, active)).map(message => message.id));
+  if (eligible.size === 0) return selection;
+  // A large required suffix may exceed the soft target on its own. Keep the savings from older results anyway.
+  const request = compactInheritedToolResults(selection.request, eligible, proactive, fit);
+  return fit(request, budget) ? { ...selection, request } : selection;
+}
+
 function chooseSelection(input: ContextInput, full: ModelRequest, budget: ContextBudget, preserve: MessageId,
   fit: (raw: ModelRequest, budget: ContextBudget) => boolean, previous: ContextCheckpoint | undefined, preserveWarmPrefix: boolean): Selection {
   const target = budget.compactAtTokens;
@@ -160,9 +174,11 @@ function chooseSelection(input: ContextInput, full: ModelRequest, budget: Contex
   const proactive = target === undefined ? budget : { ...budget, windowTokens: target };
   const initial = initialSelection(input, full, budget, preserve, proactive, fit, previous);
   const compacted = initial ?? (target === undefined ? undefined : select(input, full, preserve, proactive, fit, previous, false, warm));
-  const selected = compacted ?? select(input, full, preserve, budget, fit, previous, true);
+  if (compacted !== undefined) return compacted;
+  const selected = select(input, full, preserve, budget, fit, previous, true);
   if (selected === undefined) throw new BudgetExceeded('context_input_limit');
-  return selected;
+  return previous === undefined && budget.inheritedHistoryTokens !== undefined && target !== undefined
+    ? compactColdHistory(input.history.messages, selected, preserve, budget, proactive, fit) : selected;
 }
 
 /** Recency-first complete turns. Canonical history/ledger are never edited or replaced. */

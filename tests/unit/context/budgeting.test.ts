@@ -134,6 +134,8 @@ test('intra-turn stage 2 compacts large assistant tool arguments and text while 
   const firstCall = result.request.messages.find(m => m.id === 'write-call-0');
   const lastCall = result.request.messages.find(m => m.id === 'write-call-3');
   assert.ok(JSON.stringify(firstCall).includes('_compacted'));
+  assert.equal((firstCall?.role === 'assistant' ? firstCall.toolCalls?.[0]?.arguments['path'] : undefined), 'f0.ts',
+    'stage 2 retains small locator path so supersede/dirty tracking stay intact');
   assert.ok(JSON.stringify(lastCall).includes('code-3'));
 });
 
@@ -162,4 +164,19 @@ test('intra-turn compaction preserves deterministic key facts and protects activ
   assert.ok(auditText.includes('Tool output compacted'));
   assert.ok(auditText.includes('147.139.204.254'), 'key fact preserved');
   assert.ok(auditText.includes('.viper/tmp/mcp-output-1.txt'), 'overflow pointer preserved');
+});
+
+test('compactRetained falls back to compactAtTokens budget before jumping to aggressive window ceiling', () => {
+  const mkStep = (i: number) => [
+    parseMessage({ id: `ret-call-${i}`, role: 'assistant', content: [{ type: 'text', text: `notes-${i} `.repeat(70) }],
+      toolCalls: [{ id: `rtc-${i}`, name: 'lookup', arguments: {} }] }),
+    parseMessage({ id: `ret-tool-${i}`, role: 'tool', toolCallId: `rtc-${i}`, outcome: 'success',
+      content: [{ type: 'text', text: `row-${i} `.repeat(800) }] }),
+  ];
+  const messages = [user('active', 'Work'), ...mkStep(0), ...mkStep(1), ...mkStep(2)];
+  // Uncompacted prompt (~5500 tokens) exceeds compactAtTokens=2200; compacted prompt (~1500) exceeds 60% headroom (1320) yet fits 2200!
+  const budget = { ...policy, windowTokens: 100_000, compactAtTokens: 2200, framingReserveTokens: 200, maxInputBytes: 50_000 };
+  const result = prepare(contextInput(messages), budget);
+  assert.ok(result.checkpoint.report.afterTokens <= 2200, `expected <= 2200, got ${result.checkpoint.report.afterTokens}`);
+  assert.ok(JSON.stringify(result.request.messages).includes('Tool output compacted'));
 });

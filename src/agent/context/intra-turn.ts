@@ -3,10 +3,9 @@ import type { IntraTurnCompaction } from '../../contracts/context/checkpoint.js'
 import type { MessageId } from '../../contracts/identity/ids.js';
 import type { AssistantMessage, Message, ToolCall, ToolResultMessage } from '../../contracts/messages/message.js';
 import type { ModelRequest } from '../../contracts/models/gateway.js';
-import { extractKeyFacts, rawContentText } from './key-facts.js';
+import { containsFailureEvidence, extractKeyFacts, rawContentText } from './key-facts.js';
 
 const encoder = new TextEncoder();
-const COMPACTED_ARGS = Object.freeze({ _compacted: true });
 const COMPACTED_TEXT_BLOCK = Object.freeze({ type: 'text' as const, text: '[Assistant text compacted]' });
 const MAX_PROTECTED_SKILLS = 8;
 const MIN_SUMMARY_OMITTED_BYTES = 2000;
@@ -36,9 +35,21 @@ function compactedToolMessage(message: ToolResultMessage): ToolResultMessage {
   return jsonBytes(candidate.content) < omitted ? candidate : header;
 }
 
+function compactedArgs(args: ToolCall['arguments']): ToolCall['arguments'] {
+  const kept: Record<string, unknown> = { _compacted: true };
+  for (const key of ['path', 'startLine', 'endLine', 'offset', 'limit'] as const) {
+    const value = args[key];
+    if ((typeof value === 'string' && value.length <= 240) || (typeof value === 'number' && Number.isFinite(value))) {
+      kept[key] = value;
+    }
+  }
+  return Object.freeze(kept) as ToolCall['arguments'];
+}
+
 function compactedCall(call: ToolCall): ToolCall {
-  return jsonBytes(call.arguments) > jsonBytes(COMPACTED_ARGS)
-    ? Object.freeze({ ...call, arguments: COMPACTED_ARGS })
+  const compact = compactedArgs(call.arguments);
+  return jsonBytes(call.arguments) > jsonBytes(compact)
+    ? Object.freeze({ ...call, arguments: compact })
     : call;
 }
 
@@ -240,6 +251,22 @@ export function compactIntraTurn(request: ModelRequest, protectedIds: ReadonlySe
   }
   // A very large unread batch may itself exceed the hard context limit.
   return compactStages(request, protectedIds, skills, budget, fits);
+}
+
+/** Partial progress toward a soft target, using only extractive summaries of older successful tool results. */
+export function compactInheritedToolResults(request: ModelRequest, eligible: ReadonlySet<MessageId>, budget: ContextBudget,
+  fits: Fits): ModelRequest {
+  const calls = request.messages.flatMap(message => message.role === 'assistant' ? message.toolCalls ?? [] : []);
+  const skills = new Set(calls.filter(call => isSkillReadTool(call.name)).map(call => call.id));
+  const indices = compactableToolIndices(request.messages, eligible, index => {
+    const message = request.messages[index];
+    if (message?.role !== 'tool' || message.outcome !== 'success' || skills.has(message.toolCallId)
+      || !message.content.every(block => block.type === 'text' || block.type === 'json')
+      || jsonBytes(message.content) <= MIN_SUMMARY_OMITTED_BYTES) return false;
+    const raw = rawContentText(message);
+    return raw.trim().length > 0 && !containsFailureEvidence(raw);
+  });
+  return binaryCompact(request, indices, budget, fits).request;
 }
 
 function compactStages(request: ModelRequest, eligible: ReadonlySet<MessageId>, skills: ReadonlySet<number>, budget: ContextBudget,

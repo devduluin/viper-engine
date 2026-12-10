@@ -15,6 +15,7 @@ const MAX_JSON_VALUE_CHARS = 1000;
 const OVERFLOW_RE = /\.viper\/tmp\//;
 /** Case-sensitive on purpose: upper-case status words, exit codes and named errors; prose such as "ok" or "done" never matches. */
 const STATUS_RE = /\b(?:FAILED|PARTIAL|REFUSED|ERROR|WARNING|FAIL|PASS|STOP|DONE|OK)\b|\bexit ?[cC]ode\b|^(?:Error|Warning|Traceback)\b|\b[A-Z]\w*(?:Error|Exception)\b/;
+const FAILURE_RE = /\b(?:failed|failure|fatal|traceback|[A-Z]\w*(?:Error|Exception))\b|^\s*(?:error|exception)\s*:/im;
 const NUMERIC_RE = /\b\d{1,3}(?:\.\d{1,3}){3}\b|\b\d{3,}\b/;
 
 interface Line { readonly index: number; readonly text: string }
@@ -57,6 +58,10 @@ export function rawContentText(message: ToolResultMessage): string {
 function boundedScanWindow(raw: string): string {
   if (raw.length <= MAX_SCAN_HEAD_CHARS + MAX_SCAN_TAIL_CHARS) return raw;
   return `${clipHead(raw, MAX_SCAN_HEAD_CHARS)}\n${clipTail(raw, MAX_SCAN_TAIL_CHARS)}`;
+}
+
+export function containsFailureEvidence(raw: string): boolean {
+  return FAILURE_RE.test(boundedScanWindow(raw));
 }
 
 const normalized = (text: string) => text.replace(/\s+/g, ' ').trim();
