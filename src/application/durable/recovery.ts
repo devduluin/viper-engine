@@ -63,6 +63,7 @@ function messageOutcome(status: ReturnType<typeof recordedStatus>) {
 export async function recover(session: DurableSession): Promise<'unknown' | undefined> {
   if (session.state.modelPending && session.state.modelCallId !== undefined) {
     session.state.modelPending = false;
+    delete session.state.taskClosing;
     await session.commit([{ kind: 'model_finish', input: { runId: session.claim.runId, modelCallId: session.state.modelCallId,
       at: session.deps.clock.now(), outcome: 'failed', failureCode: 'unknown',
       usage: { source: 'unavailable', inputTokens: null, outputTokens: null, totalTokens: null } } }]);

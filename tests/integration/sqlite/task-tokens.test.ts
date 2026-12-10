@@ -9,6 +9,7 @@ import { SqliteRunLeaseStore } from '../../../src/adapters/persistence/sqlite/le
 import { SqliteCheckpointReader } from '../../../src/adapters/persistence/sqlite/checkpoint-reader.js';
 import { sqliteApiDatabase } from '../../../src/bootstrap/api-database-sqlite.js';
 import { createSqliteDurableRunDriver } from '../../../src/bootstrap/durable-sqlite.js';
+import { initialState, encodeState } from '../../../src/application/durable/state.js';
 import type { RunClaim } from '../../../src/contracts/state/leases.js';
 import { parseId } from '../../../src/contracts/identity/ids.js';
 import { parseMessage } from '../../../src/contracts/messages/parse-message.js';
@@ -110,6 +111,52 @@ test('worker publishes the closing answer when actual provider usage consumes al
     assert.ok(saved.ok);
     assert.equal(saved.value.execution?.state['taskClosing'], true);
     assert.match(JSON.stringify(saved.value.history.at(-1)), /token_budget_closing.*Pemeriksaan belum selesai/);
+  } finally {
+    await pool.end();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('recovery clears stale taskClosing lockup when a closing model call crashed mid-flight', async () => {
+  const dir = await mkdtemp(path.join(process.cwd(), 'sqlite-task-recover-'));
+  const pool = new SqlitePool({ engine: path.join(dir, 'engine.db') });
+  try {
+    await migrateSqlitePrototype(pool);
+    const crashRun = parseId('run', 'root-crash-closing');
+    const crashConv = parseId('conversation', 'conv-crash-closing');
+    await sqliteApiDatabase(pool, clock.now).transaction(async stores => {
+      assert.ok((await stores.conversations.create(owner, { id: crashConv, at: clock.now() })).ok);
+      assert.ok((await stores.runs.create(owner, { id: crashRun, conversationId: crashConv, at: clock.now(), events: [] })).ok);
+      await stores.messages.append(owner, crashConv, { at: clock.now(), expectedRevision: 1, runId: crashRun,
+        messages: [parseMessage({ id: 'crash-u', role: 'user', content: [{ type: 'text', text: 'Finish closing.' }] })] });
+    });
+    const leases = new SqliteRunLeaseStore(pool, () => clock.now());
+    const claim = (await leases.claimNext('crash-w1', clock.now(), 30_000))!;
+    const crashJournal = new SqliteRunJournal(pool, () => clock.now(), undefined, true);
+    const stepId = parseId('step', 'crash-step'); const mcId = parseId('model_call', 'crash-mc');
+    const saved = initialState({ model: 'fixture', maxModelCalls: 4, maxOutputTokens: 512, limits: { maxTotalTokens: 20_000 } }, clock.now());
+    saved.budget = { ...saved.budget, chargedTokens: 16_500 }; saved.modelCalls = 1; saved.stepIndex = 1;
+    saved.stepId = stepId; saved.modelCallId = mcId; saved.modelPending = true; saved.taskClosing = true;
+    assert.ok((await crashJournal.commit(owner, crashRun, {
+      lease: claim.lease, at: clock.now(), expectedRevision: 0, taskTokens: 'closing',
+      state: encodeState(saved),
+      commands: [
+        { kind: 'run_transition', input: { to: 'running', expectedRevision: 1, at: clock.now(), events: [] } },
+        { kind: 'step_start', input: { runId: crashRun, stepId, stepIndex: 1, at: clock.now(), events: [] } },
+        { kind: 'model_start', input: { runId: crashRun, stepId, modelCallId: mcId, provider: 'scripted', model: 'fixture', attempt: 1, at: clock.now() } },
+      ],
+    })).ok);
+    await leases.release(crashRun, claim.lease, clock.now());
+    const recoverDriver = createSqliteDurableRunDriver(pool, {
+      model: new ScriptedModel([{ result: finalText('Recovered closing answer.') }], clock),
+      mcp: new StubMcp(() => success({})), clock, ids, validator: acceptAll, provider: 'scripted',
+      sharedTaskTokenBudget: true, policy: { decide: () => 'execute' },
+      configure: async () => ({ model: 'fixture', maxModelCalls: 4, maxOutputTokens: 512, limits: { maxTotalTokens: 20_000 }, tools: [] }),
+    });
+    assert.deepEqual(await recoverDriver.runOnce('crash-w2'), { kind: 'settled', runId: crashRun, status: 'partial', reason: 'token_budget_closing' });
+    const afterCrash = await new SqliteCheckpointReader(pool, clock.now).load(owner, crashRun);
+    assert.ok(afterCrash.ok);
+    assert.match(JSON.stringify(afterCrash.value.history.at(-1)), /Recovered closing answer/);
   } finally {
     await pool.end();
     await rm(dir, { recursive: true, force: true });

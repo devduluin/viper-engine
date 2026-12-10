@@ -178,3 +178,36 @@ test('SQLite checkpoint inherits exact active discovery snapshot across runs in 
     assert.deepEqual(cp3.value.inheritedTools, ['lookup', 'extra'], 'skips an early-failed run lacking toolDiscovery');
   } finally { await pool.end(); await rm(dir, { recursive: true, force: true }); }
 });
+
+test('durable checkpoint preserves output_limit retry count and 4x output boost across resume', async () => {
+  const dir = await mkdtemp(path.join(process.cwd(), 'sqlite-recovery-'));
+  const engine = path.join(dir, 'engine.db');
+  const pool = new SqlitePool({ engine });
+  const cutOff: ModelResult = { ok: false, error: { code: 'output_limit', message: 'cut off', retryable: false },
+    usage: { source: 'unavailable', inputTokens: null, outputTokens: null, totalTokens: null } };
+  try {
+    await setup(pool);
+    const shutdown = new AbortController();
+    const m1 = new ScriptedModel([{ result: cutOff }, { result: cutOff }], clock);
+    const r1 = createSqliteDurableRunDriver(pool, { model: m1, mcp: new StubMcp(() => success({})), clock, ids, validator: acceptAll,
+      policy: { decide: () => 'execute' }, provider: 'scripted', leaseMs: 3000, heartbeatMs: 300,
+      onEvent: event => { if (event.type === 'model_recovery_updated' && event.recovery?.outputRetries === 2) shutdown.abort(); },
+      configure: async () => ({ model: 'scripted', maxModelCalls: 8, maxOutputTokens: 512, limits: { maxDurationMs: 15000 }, tools: [] }) });
+    const first = await r1.runOnce('worker-1', shutdown.signal);
+    assert.equal(first.kind, 'yielded');
+    assert.deepEqual(m1.requests.map(req => req.maxOutputTokens), [512, 1024]);
+    await pool.end();
+
+    const reopened = new SqlitePool({ engine });
+    try {
+      const m2 = new ScriptedModel([{ result: cutOff }, { result: finalText('must not retry 3rd time') }], clock);
+      const r2 = createSqliteDurableRunDriver(reopened, { model: m2, mcp: new StubMcp(() => success({})), clock, ids, validator: acceptAll,
+        policy: { decide: () => 'execute' }, provider: 'scripted', leaseMs: 3000, heartbeatMs: 300,
+        configure: async () => ({ model: 'scripted', maxModelCalls: 8, maxOutputTokens: 512, limits: { maxDurationMs: 15000 }, tools: [] }) });
+      const second = await r2.runOnce('worker-2');
+      assert.deepEqual(second, { kind: 'settled', runId, status: 'failed', reason: 'model_failure' });
+      assert.equal(m2.requests.length, 1, 'exhausted output retries are not re-granted after resume');
+      assert.equal(m2.requests[0]?.maxOutputTokens, 2048, '4x boosted output allowance survives checkpoint round-trip');
+    } finally { await reopened.end(); }
+  } finally { await pool.end(); await rm(dir, { recursive: true, force: true }); }
+});

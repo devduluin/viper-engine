@@ -42,7 +42,7 @@ test('token preflight stop journals a user-visible notice without starting a pro
     assert.ok(stopped.kind === 'settled' && stopped.reason === 'token_limit');
     assert.equal(h.model.requests.length, 0);
     const checkpoint = await h.deps.checkpoints.load(owner, run.runId); assert.ok(checkpoint.ok);
-    assert.match(JSON.stringify(checkpoint.value.history), /batas token/);
+    assert.match(JSON.stringify(checkpoint.value.history), /batas token/i);
   } finally { await db.drop(); }
 });
 

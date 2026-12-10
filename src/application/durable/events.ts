@@ -43,13 +43,14 @@ async function persistJournalEvent(session: DurableSession, event: RuntimeEvent)
 }
 
 function journalCommands(session: DurableSession, event: RuntimeEvent) {
-  const commands = event.type === 'agent_reports_delivered' ? session.messages(event.messages) : eventCommands(session, event);
+  const commands = event.type === 'agent_reports_delivered' ? session.messages(event.messages)
+    : event.type === 'model_recovery_updated' ? [] : eventCommands(session, event);
   if (event.type === 'run_stopped' && !event.status.startsWith('waiting_')) commands.unshift(...settlePending(session, event.reason === 'cancelled'));
   if (event.type === 'run_stopped') commands.unshift(...steeringStopGuard(session, event.status, event.reason));
   return commands;
 }
 
-function eventCommands(session: DurableSession, event: Exclude<RuntimeEvent, { type: 'agent_reports_delivered' }>): JournalCommand[] {
+function eventCommands(session: DurableSession, event: Exclude<RuntimeEvent, { type: 'agent_reports_delivered' | 'model_recovery_updated' }>): JournalCommand[] {
   switch (event.type) {
     case 'model_call_started': return modelStart(session, event);
     case 'model_call_finished': return modelFinish(session, event);

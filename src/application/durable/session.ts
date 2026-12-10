@@ -32,6 +32,8 @@ export class DurableSession {
       this.state.budget = this.context.budget.exportState();
       this.state.modelCalls = this.context.state.modelCalls;
       this.state.toolDiscovery = this.context.discovery.snapshot();
+      if (this.context.state.recovery === undefined) delete this.state.recovery;
+      else this.state.recovery = this.context.state.recovery;
     }
     const result = await this.deps.journal.commit(this.scope, this.claim.runId, { lease: this.claim.lease,
       at: this.deps.clock.now(), expectedRevision: this.checkpoint.execution?.revision ?? 0,
@@ -81,6 +83,7 @@ export class DurableSession {
     delete this.state.stepId; delete this.state.modelCallId; delete this.state.contextCheckpoint; delete this.state.contextBudget;
     delete this.state.historyWindowFirst;
     delete this.state.toolDiscovery;
+    delete this.state.recovery;
     delete this.state.taskClosing;
     Object.assign(this.state, state);
     if (this.context === undefined) return;
@@ -88,7 +91,8 @@ export class DurableSession {
     previous.control.close();
     this.context = createLoopContext({ ...previous.input,
       history: { ...previous.input.history, messages: checkpoint.history },
-      resume: { modelCalls: state.modelCalls, budget: state.budget, reports: state.reports, ...resumeContext(state) },
+      resume: { modelCalls: state.modelCalls, budget: state.budget, reports: state.reports, ...resumeContext(state),
+        ...(state.recovery === undefined ? {} : { recovery: state.recovery }) },
     }, previous.deps);
   }
 

@@ -98,7 +98,7 @@ export class DurableRunDriver {
       model: state.model, maxModelCalls: state.maxModelCalls, maxOutputTokens: state.maxOutputTokens, limits: state.limits, deadlineAt: state.deadlineAt,
       history: { scope, conversationId: claim.conversationId, messages: session.checkpoint.history },
       ...optionalInheritedTools(loaded.value.inheritedTools),
-      signal: guard.controller.signal, resume: { budget: state.budget, modelCalls: state.modelCalls, reports: state.reports, ...resumeContext(state) },
+      signal: guard.controller.signal, resume: resumeInput(state),
     }, { ...loopDependencies(runDeps, isolated), policy: { decide: (tool, call) => policy(session, tool, call),
       rejection: (tool, call) => policyRejection(session, tool, call) },
       ...sharedTokenAccounting(runDeps, scope, claim.runId, isolated),
@@ -121,6 +121,11 @@ export class DurableRunDriver {
     state.model = binding.model;
     return { ...this.deps, provider: binding.provider, model: binding.gateway };
   }
+}
+
+function resumeInput(state: ReturnType<typeof initialState>) {
+  return { budget: state.budget, modelCalls: state.modelCalls, reports: state.reports,
+    ...resumeContext(state), ...(state.recovery === undefined ? {} : { recovery: state.recovery }) };
 }
 
 function optionalInheritedTools(inheritedTools: readonly string[] | undefined) {

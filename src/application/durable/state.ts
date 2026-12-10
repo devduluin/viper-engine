@@ -2,13 +2,15 @@ import { parseJsonObject } from '../../contracts/messages/json.js';
 import type { JsonObject } from '../../contracts/messages/json.js';
 import { parseId } from '../../contracts/identity/ids.js';
 import type { ModelCallId, StepId } from '../../contracts/identity/ids.js';
-import type { RunLoopInput } from '../../agent/runtime/types.js';
+import type { ModelRecoveryState, RunLoopInput } from '../../agent/runtime/types.js';
+import { parseRecoveryState } from '../../agent/runtime/recovery.js';
 import type { ToolCallReport } from '../../agent/execution/dispatch.js';
 import { parseBudgetState } from '../../agent/policies/budget-state.js';
 import type { BudgetState } from '../../agent/policies/budget-state.js';
 import { resolveRunLimits } from '../../agent/policies/limits.js';
 import type { RunLimits } from '../../agent/policies/limits.js';
 import { parseToolFailureCode } from '../../contracts/state/tool-rejection.js';
+import { mcpToolKey, type McpToolRef } from '../../contracts/mcp/identity.js';
 import { savedContext } from './context-state.js';
 import type { DurableContextState } from './context-state.js';
 import { resolveContextBudget } from '../../contracts/context/budget.js';
@@ -25,6 +27,7 @@ export interface DurableState extends DurableContextState {
   budget: BudgetState; modelCalls: number; reports: ToolCallReport[]; stepIndex: number;
   stepId?: StepId; modelCallId?: ModelCallId; modelPending: boolean;
   modelFailureCode?: string;
+  recovery?: ModelRecoveryState;
   taskClosing?: true;
 }
 
@@ -51,9 +54,28 @@ function positive(value: unknown): number {
 }
 
 const STATUSES = ['succeeded', 'failed', 'unknown', 'rejected', 'cancelled', 'awaiting_approval', 'deferred'] as const;
+const DISPATCH_STATES = ['not_sent', 'sent_or_unknown'] as const;
 const PHASES = ['model', 'calls', 'correction', 'input', 'final'] as const;
+function parseToolRef(value: unknown): McpToolRef {
+  const ref = parseJsonObject(value);
+  const parsed: McpToolRef = {
+    connectionId: parseId('mcp_connection', ref['connectionId']), serverId: parseId('mcp_server', ref['serverId']),
+    name: text(ref['name']), definitionVersion: text(ref['definitionVersion']),
+  };
+  mcpToolKey(parsed);
+  return parsed;
+}
+function decodeReport(item: unknown): ToolCallReport {
+  const report = parseJsonObject(item);
+  const status = member(report['status'], STATUSES);
+  return { id: parseId('tool_call', report['id']), name: text(report['name']), status,
+    ...(report['tool'] === undefined ? {} : { tool: parseToolRef(report['tool']) }),
+    ...(report['failureCode'] === undefined ? {} : { failureCode: failureCode(report['failureCode'], status) }),
+    ...(report['dispatchState'] === undefined ? {} : { dispatchState: member(report['dispatchState'], DISPATCH_STATES) }) };
+}
 function savedStateFlags(value: JsonObject) {
   return { ...(value['modelFailureCode'] === undefined ? {} : { modelFailureCode: text(value['modelFailureCode']) }),
+    ...(value['recovery'] === undefined ? {} : { recovery: parseRecoveryState(value['recovery']) }),
     ...(value['taskClosing'] === true ? { taskClosing: true as const } : {}) };
 }
 function member<T extends string>(value: unknown, choices: readonly T[]): T {
@@ -68,12 +90,7 @@ export function encodeState(state: DurableState): JsonObject {
 
 export function decodeState(value: JsonObject): DurableState {
   if (value['version'] !== 1 || !Array.isArray(value['reports']) || typeof value['modelPending'] !== 'boolean') throw new Error('Invalid durable state version');
-  const reports = value['reports'].map(item => {
-    const report = parseJsonObject(item);
-    const status = member(report['status'], STATUSES);
-    return { id: parseId('tool_call', report['id']), name: text(report['name']), status,
-      ...(report['failureCode'] === undefined ? {} : { failureCode: failureCode(report['failureCode'], status) }) };
-  });
+  const reports = value['reports'].map(decodeReport);
   return { version: 1, phase: member(value['phase'], PHASES), model: text(value['model']),
     ...(value['historyWindowFirst'] === undefined ? {} : { historyWindowFirst: value['historyWindowFirst'] === null ? null : text(value['historyWindowFirst']) }),
     ...(value['provider'] === undefined ? {} : { provider: text(value['provider']) }),
