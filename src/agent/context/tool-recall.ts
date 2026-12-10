@@ -37,7 +37,7 @@ function serialize(matches: readonly RecallMatch[], visible: ReadonlyMap<string,
   let bounded: string | undefined;
   for (const { source, field } of matches) {
     if (visibleToolField(visible.get(source.id), field)) continue;
-    const key = JSON.stringify([source.id, field.path]);
+    const key = JSON.stringify([source.id, field.block, field.path]);
     if (missing.has(key)) continue;
     missing.add(key);
     selected.set(key, { sourceMessageId: source.id, record: field.record, field: field.field, value: field.value });

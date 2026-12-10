@@ -57,6 +57,16 @@ test('recall follows steering and skips ambiguous identities, unconfirmed outcom
   assert.equal(evidence(toolRecallProjection([original, ...records, steering], 100)!.apply([steering])), undefined);
 });
 
+test('records with the same field path in separate JSON blocks retain both values', () => {
+  const result = parseMessage({ id: 'combined-result', role: 'tool', toolCallId: 'call-two-blocks', outcome: 'success', content: [
+    { type: 'json', data: { record: 'R117', byte_count: 17 } },
+    { type: 'json', data: { record: 'R301', byte_count: 39 } },
+  ] });
+  const task = user('task', 'Get byte count record R117 and byte count record R301.');
+  const recall = toolRecallProjection([result, task], 2048)!;
+  assert.deepEqual(evidence(recall.apply([task]))?.records.map(item => [item.record, item.value]), [['r117', 17], ['r301', 39]]);
+});
+
 test('prepareContext recalls a prior JSON record after a topic change and preserves a replayable bounded checkpoint', () => {
   const history = [user('old-task', 'Collect inventory evidence.'), ...tool('archived', { record: 'R117', byte_count: 662,
     payload: 'source line '.repeat(6000) }), user('task', 'Get byte count record R117 for the new report.')];
