@@ -57,6 +57,9 @@ test('unsafe/inconsistent token counts fail closed; unavailable usage remains ex
     { prompt_tokens: 5, completion_tokens: 5, total_tokens: 1 },
     { prompt_tokens: -1, completion_tokens: 5, total_tokens: 4 },
   ]) assert.throws(() => usageFrom(usage));
+  assert.deepEqual(usageFrom({ prompt_tokens: 100, completion_tokens: 10, total_tokens: 130 }), {
+    source: 'provider', inputTokens: 100, outputTokens: 10, totalTokens: 130,
+  });
   assert.equal(usageFrom(undefined).source, 'unavailable');
 });
 

@@ -1,18 +1,63 @@
+import { createHash } from 'node:crypto';
 import type { BetaContentBlock } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import type { AssistantMessage, Message } from '../../../contracts/messages/message.js';
 import type { ModelRequest } from '../../../contracts/models/gateway.js';
 import { parseJsonValue } from '../../../contracts/messages/json.js';
-import { createFingerprint } from '../../../shared/fingerprints/fingerprint.js';
+import { canonicalJson } from '../../../shared/fingerprints/canonical-json.js';
+
+const REPLAY_DOMAIN = 'viper.model.anthropic.assistant_turn';
+// v3: rolling prefix digest. Keys only live in this process's memory, so a version change only costs cache misses.
+const REPLAY_VERSION = '3';
+const KEY_HEADER = `viper-fingerprint\0${canonicalJson([REPLAY_DOMAIN, REPLAY_VERSION])}\0`;
+const PREFIX_SEED = sha256(`${KEY_HEADER}prefix\0`);
+
+function sha256(...parts: readonly string[]): string {
+  const hash = createHash('sha256');
+  for (const part of parts) hash.update(part);
+  return hash.digest('hex');
+}
+
+/** Request fields shared by every assistant turn of one request; encoded once (tools can be large). */
+function requestDigest(request: ModelRequest): string {
+  return sha256(KEY_HEADER, 'request\0', canonicalJson({
+    scope: { actorId: request.scope.actorId, appId: request.scope.appId, tenantId: request.scope.tenantId ?? null },
+    conversationId: request.conversationId, runId: request.runId, model: request.model,
+    tools: request.tools, responseSchema: request.responseSchema ?? null,
+  }));
+}
+
+/**
+ * digest(prefix[0..i+1]) = sha256(digest(prefix[0..i]) || canonical(message i)). The previous digest has a fixed
+ * length and the message is last, so the chain is unambiguous and each message is encoded and hashed exactly once.
+ */
+function extendPrefix(previous: string, message: Message): string {
+  // Depth 2 keeps the nesting bound of the v2 key, where each message sat at `prefix[i]`.
+  return sha256(previous, canonicalJson(message, 2));
+}
+
+function turnKey(request: string, prefix: string, message: Pick<AssistantMessage, 'content' | 'toolCalls'>): string {
+  return sha256(KEY_HEADER, request, '\0', prefix, '\0', canonicalJson({ content: message.content, toolCalls: message.toolCalls ?? [] }));
+}
 
 /** What the engine persists of an assistant turn: content and tool calls, not provider blocks. */
 export function assistantKey(request: ModelRequest, message: Pick<AssistantMessage, 'content' | 'toolCalls'>,
   prefix: readonly Message[] = request.messages): string {
-  return createFingerprint({
-    scope: { actorId: request.scope.actorId, appId: request.scope.appId, tenantId: request.scope.tenantId ?? null },
-    conversationId: request.conversationId, runId: request.runId, model: request.model,
-    tools: request.tools, responseSchema: request.responseSchema ?? null, prefix,
-    content: message.content, toolCalls: message.toolCalls ?? [],
-  }, { domain: 'viper.model.anthropic.assistant_turn', version: '2' });
+  return turnKey(requestDigest(request), prefix.reduce(extendPrefix, PREFIX_SEED), message);
+}
+
+/**
+ * Key builder across all assistant turns of one request in O(total message bytes + tools): the request fields are
+ * hashed once and the prefix digest is extended message by message instead of rehashing every growing prefix.
+ * Equal to assistantKey(request, message, request.messages.slice(0, index)) for every index.
+ */
+export function createAssistantKeyLookup(request: ModelRequest): (index: number, message: AssistantMessage) => string {
+  const requestKey = requestDigest(request);
+  const prefixes = [PREFIX_SEED];
+  return (index, message) => {
+    if (!Number.isSafeInteger(index) || index < 0 || index > request.messages.length) throw new RangeError('Invalid replay prefix index');
+    while (prefixes.length <= index) prefixes.push(extendPrefix(prefixes.at(-1)!, request.messages[prefixes.length - 1]!));
+    return turnKey(requestKey, prefixes[index]!, message);
+  };
 }
 
 /**

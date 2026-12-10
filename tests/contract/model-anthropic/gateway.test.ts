@@ -140,3 +140,16 @@ test('a tool named like a clarification (ask_user) is an ordinary tool call, nev
   assert.ok(result.ok && result.decision.kind === 'tool_calls');
   assert.deepEqual(result.decision.calls, [{ id: 'toolu_2', name: 'ask_user', arguments: { question: 'Which Ardi?' } }]);
 });
+
+test('thinking_delta and signature_delta emit reasoning_delta keepalives before text output', async () => {
+  const fake = new FakeAnthropic([{
+    blocks: [
+      { type: 'thinking', thinking: 'step by step', signature: 'sig-think' },
+      { type: 'text', text: 'Answer.' },
+    ],
+  }]);
+  const events: ModelStreamEvent[] = [];
+  const result = await fake.gateway().generate(request([user]), { onEvent: async event => { events.push(event); } });
+  assert.ok(result.ok);
+  assert.deepEqual(events.map(event => event.type), ['reasoning_delta', 'reasoning_delta', 'text_delta', 'usage']);
+});

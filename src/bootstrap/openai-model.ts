@@ -1,6 +1,6 @@
 import OpenAI from 'openai';
 import { OpenAIModelGateway } from '../adapters/models/openai/gateway.js';
-import type { OpenAIReasoningEffort } from '../adapters/models/openai/to-request.js';
+import type { OpenAIReasoningEffort, OpenAIRequestSettings } from '../adapters/models/openai/to-request.js';
 import type { Clock } from '../contracts/identity/ports.js';
 import type { RunEffortLookup } from './model.js';
 
@@ -83,8 +83,20 @@ export function createOpenAIModelGateway(config: OpenAIModelConfig, clock: Clock
   });
 }
 
-function requestSettings(config: OpenAIModelConfig) {
+function isGeminiEndpoint(baseUrl: string | undefined): boolean {
+  if (baseUrl === undefined) return false;
+  try {
+    return new URL(baseUrl).hostname === 'generativelanguage.googleapis.com';
+  } catch {
+    return false;
+  }
+}
+
+function requestSettings(config: OpenAIModelConfig): OpenAIRequestSettings {
   if (config.compatibility === 'qwen') return { tokenParameter: 'max_tokens', structuredOutput: false } as const;
   if (config.compatibility === 'ollama') return { tokenParameter: 'max_tokens' } as const;
-  return config.reasoningEffort === undefined ? {} : { reasoningEffort: config.reasoningEffort };
+  return {
+    ...(config.reasoningEffort === undefined ? {} : { reasoningEffort: config.reasoningEffort }),
+    ...(isGeminiEndpoint(config.baseUrl) ? { thoughtSignatureFallback: 'skip_thought_signature_validator' } : {}),
+  };
 }

@@ -82,6 +82,9 @@ async function relay(event: BetaRawMessageStreamEvent, id: ModelCallId, tools: M
   }
   if (event.type !== 'content_block_delta') return;
   if (event.delta.type === 'text_delta') await onEvent({ type: 'text_delta', modelCallId: id, text: event.delta.text });
+  if (event.delta.type === 'thinking_delta' || event.delta.type === 'signature_delta') {
+    await onEvent({ type: 'reasoning_delta', modelCallId: id });
+  }
   const toolCallId = tools.get(event.index);
   if (event.delta.type === 'input_json_delta' && toolCallId !== undefined) {
     await onEvent({ type: 'tool_call_delta', modelCallId: id, toolCallId: parseId('tool_call', toolCallId), argumentsDelta: event.delta.partial_json });
@@ -116,8 +119,8 @@ export class AnthropicModelGateway implements ModelGateway {
     assertModelRequest(request, this.capabilities, now);
     const effort = await this.options.resolveEffort?.(request).catch(() => undefined);
     const settings = effort === undefined ? this.options.settings : { ...this.options.settings, effort };
-    const params = toAnthropicParams(request, settings, this.cache);
     try {
+      const params = toAnthropicParams(request, settings, this.cache);
       const { message, usage } = await this.call(params, request, options, now);
       this.report(params, request, usage);
       const result = interpretMessage(message);

@@ -1,12 +1,12 @@
 import type {
-  BetaContentBlockParam, BetaImageBlockParam, BetaMessageParam, BetaMessageStreamParams, BetaTextBlockParam, BetaTool,
+  BetaContentBlock, BetaContentBlockParam, BetaImageBlockParam, BetaMessageParam, BetaMessageStreamParams, BetaTextBlockParam, BetaTool,
   BetaToolResultBlockParam,
 } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import type { ContentBlock } from '../../../contracts/messages/content.js';
-import type { AssistantMessage, Message, ToolResultMessage } from '../../../contracts/messages/message.js';
+import type { AssistantMessage, ToolResultMessage } from '../../../contracts/messages/message.js';
 import type { ModelRequest, ModelToolDefinition } from '../../../contracts/models/gateway.js';
 import type { AssistantReplayCache } from './replay-cache.js';
-import { assistantKey } from './replay-cache.js';
+import { createAssistantKeyLookup } from './replay-cache.js';
 import { anchorHistory, cachedPrefix } from './prompt-cache.js';
 import type { PromptCacheSettings } from './prompt-cache.js';
 
@@ -52,8 +52,7 @@ function contentBlock(block: ContentBlock): BetaTextBlockParam | BetaImageBlockP
   }
 }
 
-function assistantParam(message: AssistantMessage, cache: AssistantReplayCache, request: ModelRequest, prefix: readonly Message[]): BetaMessageParam {
-  const replay = cache.recall(assistantKey(request, message, prefix));
+function assistantParam(message: AssistantMessage, replay?: readonly BetaContentBlock[]): BetaMessageParam {
   if (replay !== undefined) return { role: 'assistant', content: [...replay] };
   const content: BetaContentBlockParam[] = message.content.map(contentBlock);
   for (const call of message.toolCalls ?? []) content.push({ type: 'tool_use', id: call.id, name: call.name, input: call.arguments });
@@ -68,28 +67,33 @@ function toolResult(message: ToolResultMessage): BetaToolResultBlockParam {
   };
 }
 
+function appendToolMessage(out: BetaMessageParam[], message: ToolResultMessage): void {
+  const last = out.at(-1);
+  const result = toolResult(message);
+  if (last?.role === 'user' && Array.isArray(last.content) && last.content.every(block => block.type === 'tool_result')) {
+    last.content.push(result);
+  } else {
+    out.push({ role: 'user', content: [result] });
+  }
+}
+
 /**
  * Leading system messages become the top-level system prompt. All results of one assistant turn
  * go back in a single user message, which keeps parallel tool use working.
  */
 export function toMessages(request: ModelRequest, cache: AssistantReplayCache): { system: string[]; messages: BetaMessageParam[] } {
-  const messages = request.messages;
+  const keyFor = cache.size > 0 ? createAssistantKeyLookup(request) : undefined;
   const system: string[] = [];
   const out: BetaMessageParam[] = [];
-  for (const [index, message] of messages.entries()) {
+  for (const [index, message] of request.messages.entries()) {
     if (message.role === 'system') {
       if (out.length > 0) throw new Error('System messages are only supported before the conversation');
       system.push(...message.content.map(block => (block.type === 'text' ? block.text : JSON.stringify(block))));
     } else if (message.role === 'assistant') {
-      out.push(assistantParam(message, cache, request, messages.slice(0, index)));
+      const key = keyFor?.(index, message);
+      out.push(assistantParam(message, key === undefined ? undefined : cache.recall(key)));
     } else if (message.role === 'tool') {
-      const last = out.at(-1);
-      const result = toolResult(message);
-      if (last?.role === 'user' && Array.isArray(last.content) && last.content.every(block => block.type === 'tool_result')) {
-        last.content.push(result);
-      } else {
-        out.push({ role: 'user', content: [result] });
-      }
+      appendToolMessage(out, message);
     } else {
       out.push({ role: 'user', content: message.content.map(contentBlock) });
     }

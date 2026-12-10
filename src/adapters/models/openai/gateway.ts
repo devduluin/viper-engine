@@ -44,7 +44,7 @@ type Relay = (event: ModelStreamEvent) => void | Promise<void>;
 /** Tool call IDs arrive once per index; later argument fragments refer to the index only. */
 async function relayToolCalls(delta: ChatCompletionChunk.Choice.Delta, id: ModelCallId, tools: Map<number, string>, onEvent: Relay): Promise<void> {
   for (const call of delta.tool_calls ?? []) {
-    if (call.id !== undefined) tools.set(call.index, call.id);
+    if (typeof call.id === 'string' && call.id.trim().length > 0) tools.set(call.index, call.id);
     const toolCallId = tools.get(call.index);
     const fragment = call.function?.arguments ?? '';
     if (toolCallId !== undefined && fragment.length > 0) {
@@ -56,6 +56,8 @@ async function relayToolCalls(delta: ChatCompletionChunk.Choice.Delta, id: Model
 async function relay(chunk: ChatCompletionChunk, id: ModelCallId, tools: Map<number, string>, onEvent: Relay): Promise<void> {
   const delta = chunk.choices[0]?.delta;
   if (delta === undefined) return;
+  const reasoning = Reflect.get(delta, 'reasoning_content') ?? Reflect.get(delta, 'reasoning');
+  if (typeof reasoning === 'string' && reasoning.length > 0) await onEvent({ type: 'reasoning_delta', modelCallId: id });
   if (typeof delta.content === 'string' && delta.content.length > 0) await onEvent({ type: 'text_delta', modelCallId: id, text: delta.content });
   await relayToolCalls(delta, id, tools, onEvent);
 }

@@ -8,14 +8,19 @@ import { transportFailure } from './transport.js';
 import { streamFrames } from './stream-reader.js';
 import { utf8Bytes } from './body.js';
 
+function decodeEphemeral(transport: ClientTransport, frame: RawSseFrame, data: unknown, runId: string): undefined {
+  const schema = frame.type === 'message.delta' ? 'MessageDelta' : 'ClientToolRequest';
+  const ephemeral = transport.codec.response(schema, data);
+  if (frame.id !== undefined || ephemeral['runId'] !== runId) throw new EngineClientFailure('INVALID_RESPONSE');
+  return undefined; // Ephemeral frames cannot acknowledge replay.
+}
+
 function decode(transport: ClientTransport, frame: RawSseFrame, runId: string): ClientEvent | undefined {
   if (utf8Bytes(frame.data) > transport.eventBytes) throw new EngineClientFailure('PAYLOAD_TOO_LARGE');
   let data: unknown;
   try { data = JSON.parse(frame.data); } catch { throw new EngineClientFailure('INVALID_RESPONSE'); }
-  if (frame.type === 'message.delta') {
-    const delta = transport.codec.response('MessageDelta', data);
-    if (frame.id !== undefined || delta['runId'] !== runId) throw new EngineClientFailure('INVALID_RESPONSE');
-    return undefined; // Ephemeral text cannot acknowledge replay.
+  if (frame.type === 'message.delta' || frame.type === 'client_tool.request') {
+    return decodeEphemeral(transport, frame, data, runId);
   }
   if (frame.type === undefined || !Object.hasOwn(DURABLE_EVENT_SCHEMAS, frame.type)) throw new EngineClientFailure('UNSUPPORTED_EVENT');
   const event = transport.codec.response('DurableEvent', data);

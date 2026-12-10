@@ -17,7 +17,11 @@ export function usageFrom(usage: CompletionUsage | null | undefined): ModelUsage
   if (usage === null || usage === undefined) {
     return Object.freeze({ source: 'unavailable', inputTokens: null, outputTokens: null, totalTokens: null });
   }
-  if (usage.prompt_tokens + usage.completion_tokens !== usage.total_tokens) throw new Error('Inconsistent model usage');
+  // Providers like Gemini thinking models include unitemized reasoning/thought tokens in total_tokens,
+  // so total_tokens may exceed prompt_tokens + completion_tokens, but never be smaller or unsafe.
+  if (!Number.isSafeInteger(usage.total_tokens) || usage.total_tokens < usage.prompt_tokens + usage.completion_tokens) {
+    throw new Error('Inconsistent model usage');
+  }
   // Automatic prefix caching reports reads only; writes are not reported, so that field stays absent.
   const cached = usage.prompt_tokens_details?.cached_tokens;
   return parseModelUsage({
