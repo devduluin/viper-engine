@@ -7,6 +7,7 @@ import type { Migration, MigrationReport } from '../postgres/migrate.js';
 import { captureStack, createQueryProfile } from './query-profile.js';
 import type { QueryProfile } from './query-profile.js';
 import { recordedMigrations, verifyMigrationSchema } from './schema-ledger.js';
+import { sliceMsFromEnv, TimeSlicer } from './time-slice.js';
 import type { SqliteSchema } from './schema-ledger.js';
 
 export interface SqliteFiles {
@@ -22,6 +23,7 @@ export class SqlitePool implements SqlPool {
   private tail = Promise.resolve();
   private closing: Promise<void> | undefined;
   private readonly profile: QueryProfile | undefined = createQueryProfile();
+  private readonly slicer = new TimeSlicer(sliceMsFromEnv());
 
   constructor(files: SqliteFiles) {
     this.db = new DatabaseSync(':memory:');
@@ -50,6 +52,8 @@ export class SqlitePool implements SqlPool {
     let active = true;
     return {
       query: async (text, values = []) => {
+        if (!active) throw new Error('SQLite connection has been released');
+        await this.slicer.yieldIfSliceExceeded();
         if (!active) throw new Error('SQLite connection has been released');
         return this.execute(text, values);
       },
