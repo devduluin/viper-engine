@@ -6,13 +6,18 @@ export interface ContextBudget {
   readonly compactAtTokens?: number;
   /** Soft budget for complete prior turns on a new run, before the active request. */
   readonly inheritedHistoryTokens?: number;
+  /** Maximum UTF-8 bytes of relevant, compacted JSON observations returned to the current task. */
+  readonly toolRecallBytes?: number;
+  /** Optional tighter soft target for a task with matching JSON observations. */
+  readonly toolRecallCompactAtTokens?: number;
 }
 export const DEFAULT_CONTEXT_BUDGET: ContextBudget = Object.freeze({ windowTokens: 65536,
   framingReserveTokens: 2048, maxInputBytes: 1048576, maxSummaryBytes: 4096, recentTurns: 2 });
+const OPTIONAL_LIMITS = new Set(['compactAtTokens', 'inheritedHistoryTokens', 'toolRecallBytes', 'toolRecallCompactAtTokens']);
 
 function assertBudgetEntries(budget: Record<string, unknown>): void {
   for (const [key, value] of Object.entries(budget)) {
-    if (key !== 'compactAtTokens' && key !== 'inheritedHistoryTokens' && !Object.hasOwn(DEFAULT_CONTEXT_BUDGET, key)) throw new RangeError('Invalid context budget');
+    if (!OPTIONAL_LIMITS.has(key) && !Object.hasOwn(DEFAULT_CONTEXT_BUDGET, key)) throw new RangeError('Invalid context budget');
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new RangeError('Invalid context budget');
   }
 }
@@ -29,5 +34,9 @@ export function resolveContextBudget(input: Partial<ContextBudget> = {}): Contex
   const resolved = { ...DEFAULT_CONTEXT_BUDGET, ...input };
   assertBudgetEntries(resolved);
   assertBudgetCeilings(resolved);
+  if ((resolved.toolRecallBytes ?? 0) > 8192) throw new RangeError('Tool recall exceeds byte limit');
+  const recallTarget = resolved.toolRecallCompactAtTokens;
+  if (recallTarget !== undefined && (resolved.toolRecallBytes === undefined || recallTarget <= resolved.framingReserveTokens
+    || recallTarget > (resolved.compactAtTokens ?? resolved.windowTokens))) throw new RangeError('Invalid tool recall compaction target');
   return Object.freeze(resolved);
 }

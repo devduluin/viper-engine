@@ -17,6 +17,7 @@ import { projectMedia } from './media.js';
 import { measuredRequestBytes } from './metrics.js';
 import { compactInheritedToolResults, compactIntraTurn, intraTurnPlan, replayIntraTurn } from './intra-turn.js';
 import { inheritedHistoryCut } from './inherited-history.js';
+import { toolRecallProjection } from './tool-recall.js';
 
 interface Selection { readonly request: ModelRequest; readonly covered: number; readonly digest: string; readonly excerpt: string }
 type ProjectObservations = (messages: readonly Message[], request: ModelRequest) => readonly Message[];
@@ -135,12 +136,14 @@ function compactRetained(selection: Selection, retained: readonly Message[], pro
   return request === undefined ? undefined : { ...selection, request };
 }
 
-function projectedFit(projection: ProjectObservations | undefined, contentTypes: ModelCapabilities['contentTypes']) {
+function projectedFit(projection: ProjectObservations | undefined, contentTypes: ModelCapabilities['contentTypes'],
+  recall?: ReturnType<typeof toolRecallProjection>) {
   const views = new WeakMap<ModelRequest, ModelRequest>();
   const project = (raw: ModelRequest): ModelRequest => {
     const cached = views.get(raw);
     if (cached !== undefined) return cached;
-    const view = { ...raw, messages: projectMedia(projection?.(raw.messages, raw) ?? raw.messages, contentTypes) };
+    const messages = projection?.(raw.messages, raw) ?? raw.messages;
+    const view = { ...raw, messages: projectMedia(recall?.apply(messages) ?? messages, contentTypes) };
     views.set(raw, view);
     return view;
   };
@@ -182,14 +185,20 @@ function chooseSelection(input: ContextInput, full: ModelRequest, budget: Contex
     ? compactColdHistory(input.history.messages, selected, preserve, budget, proactive, fit) : selected;
 }
 
+function recallBudget(budget: ContextBudget, matchingRecords: boolean): ContextBudget {
+  const target = budget.toolRecallCompactAtTokens;
+  return matchingRecords && target !== undefined ? { ...budget, compactAtTokens: target } : budget;
+}
+
 /** Recency-first complete turns. Canonical history/ledger are never edited or replaced. */
 export function prepareContext(input: ContextInput, capabilities: ModelCapabilities, now: number, options: Partial<ContextBudget>,
   previous?: ContextCheckpoint, start?: MessageId, projection?: ProjectObservations, preserveWarmPrefix = true) {
   const budget = resolveContextBudget(options); const full = assembleContext(input, capabilities, now);
   if (previous !== undefined) assertContextCheckpoint(input, previous, budget);
-  const { project, fit } = projectedFit(projection, capabilities.contentTypes);
+  const recall = budget.toolRecallBytes === undefined ? undefined : toolRecallProjection(input.history.messages, budget.toolRecallBytes);
+  const { project, fit } = projectedFit(projection, capabilities.contentTypes, recall);
   const preserve = anchor(input, previous, start);
-  const selected = chooseSelection(input, full.request, budget, preserve, fit, previous, preserveWarmPrefix);
+  const selected = chooseSelection(input, full.request, recallBudget(budget, recall?.complete === true), preserve, fit, previous, preserveWarmPrefix);
   const request = Object.freeze(project(selected.request));
   const estimate = estimateContextText(request);
   const intraTurn = intraTurnPlan(selected.request.messages, input.history.messages);

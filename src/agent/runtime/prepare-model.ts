@@ -34,7 +34,9 @@ function closingContextBudget(options: Partial<ContextBudget>, remaining: number
   const budget = resolveContextBudget(options);
   const minTarget = Math.min(budget.windowTokens, budget.framingReserveTokens + closingOutput + 512);
   const target = Math.min(budget.windowTokens, Math.max(minTarget, remaining), budget.compactAtTokens ?? budget.windowTokens);
-  return target <= budget.framingReserveTokens ? budget : { ...budget, compactAtTokens: target };
+  if (target <= budget.framingReserveTokens) return budget;
+  const recall = budget.toolRecallCompactAtTokens;
+  return { ...budget, compactAtTokens: target, ...(recall === undefined ? {} : { toolRecallCompactAtTokens: Math.min(recall, target) }) };
 }
 
 async function modelTools(context: StepContext, closing: boolean) {
