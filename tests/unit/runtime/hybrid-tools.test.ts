@@ -145,3 +145,34 @@ test('mixed native agent_spawn and viper_memory_search batch executes both witho
   assert.deepEqual(memoryHits, ['audit preferences']);
   assertMessageHistory([...h.input.history.messages, ...result.messages], { allowPendingToolCalls: false });
 });
+
+test('agent_wait followed by agent_cancel settles open === 0 without parking, and budget exceeded keeps history paired', async () => {
+  const { agents } = fakeAgents(1);
+  const cancellingAgents: AgentPort = {
+    ...agents,
+    cancel: async targets => targets.map(id => ({ id, key: id, profile: 'explorer', status: 'cancelled' })),
+  };
+  const cancelledFirst = harness(
+    [
+      callsOf(['w1', 'agent_wait', { agents: 'all' }], ['x1', 'agent_cancel', { agents: ['a'] }]),
+      finalText('Cancelled cleanly'),
+    ],
+    new StubMcp(() => assert.fail('no MCP')),
+    { deps: { agents: cancellingAgents } },
+  );
+  const completed = await run(cancelledFirst);
+  assert.equal(completed.status, 'completed');
+  assertMessageHistory([...cancelledFirst.input.history.messages, ...completed.messages], { allowPendingToolCalls: false });
+
+  const blown = harness(
+    [callsOf(['m1', 'viper_memory_search', { query: 'first' }], ['m2', 'viper_memory_search', { query: 'second' }])],
+    new StubMcp(() => assert.fail('no MCP')),
+    {
+      input: { limits: { maxToolOutputBytes: 40 } },
+      deps: { userMemory: memoryPort([]) },
+    },
+  );
+  const limited = await run(blown);
+  assert.equal(limited.reason, 'tool_output_limit');
+  assertMessageHistory([...blown.input.history.messages, ...limited.messages], { allowPendingToolCalls: false });
+});

@@ -1,6 +1,7 @@
 import type { ToolCallReport } from '../execution/dispatch.js';
 import type { RunStop } from './types.js';
 import type { Message } from '../../contracts/messages/message.js';
+import { canonicalJson } from '../../shared/fingerprints/canonical-json.js';
 
 export const BUDGET_CLOSING_NOTICE = 'token_budget_closing';
 export const STEP_CLOSING_NOTICE = 'step_limit';
@@ -24,17 +25,40 @@ function closingNotice(answer: Message | undefined): ClosingNotice | undefined {
  */
 const NO_EFFECT_CODES: ReadonlySet<string> = new Set(['missing_required', 'invalid_value', 'wrong_scope', 'ambiguous_reference', 'not_found']);
 
+interface CallEvidence { readonly batch: number; readonly args: string }
+
+function callIndex(history: readonly Message[]): ReadonlyMap<string, CallEvidence> {
+  const calls = new Map<string, CallEvidence>();
+  history.forEach((message, batch) => {
+    if (message.role !== 'assistant' || message.toolCalls === undefined) return;
+    for (const call of message.toolCalls) calls.set(call.id, { batch, args: canonicalJson(call.arguments) });
+  });
+  return calls;
+}
+
+function toolKey(report: ToolCallReport): string {
+  return report.tool === undefined ? report.name : `${report.tool.serverId}\u0000${report.tool.name}`;
+}
+
+function recoveredByLater(report: ToolCallReport, later: ToolCallReport, calls: ReadonlyMap<string, CallEvidence>): boolean {
+  if (later.status !== 'succeeded' || toolKey(later) !== toolKey(report)) return false;
+  const failedCall = calls.get(report.id);
+  const laterCall = calls.get(later.id);
+  return failedCall !== undefined && laterCall !== undefined
+    && laterCall.batch > failedCall.batch && laterCall.args === failedCall.args;
+}
+
 /**
- * Failed calls not recovered by the agent: a no-effect failure (see above) counts as recovered when the same tool
- * (server + name when known) later succeeded. Identity ignores arguments: a corrected retry has different arguments.
+ * Failed calls not recovered by the agent: a no-effect failure (see above) counts as recovered only when a
+ * strictly later assistant step (not the same batch) succeeded with the same tool and exact canonical arguments.
  */
-function unrecoveredFailures(reports: readonly ToolCallReport[]): number {
-  const key = (report: ToolCallReport) => report.tool === undefined ? report.name : `${report.tool.serverId}\u0000${report.tool.name}`;
+function unrecoveredFailures(reports: readonly ToolCallReport[], history: readonly Message[]): number {
+  const calls = callIndex(history);
   let unrecovered = 0;
   reports.forEach((report, index) => {
     if (report.status !== 'failed') return;
     const noEffect = report.failureCode !== undefined && NO_EFFECT_CODES.has(report.failureCode);
-    if (!noEffect || !reports.slice(index + 1).some(later => later.status === 'succeeded' && key(later) === key(report))) unrecovered += 1;
+    if (!noEffect || !reports.slice(index + 1).some(later => recoveredByLater(report, later, calls))) unrecovered += 1;
   });
   return unrecovered;
 }
@@ -44,11 +68,11 @@ function unrecoveredFailures(reports: readonly ToolCallReport[]): number {
  * - any `unknown` outcome: `partial` (the run cannot claim completion; reconciliation is needed);
  * - a budget closing answer or unrecovered failures alongside successes: `partial`;
  * - only failures: `failed`, even if the model wrote a fluent final answer;
- * - failures that the same tool later retried successfully: `completed` with the explicit reason
+ * - failures that a later step retried with the same tool and arguments and succeeded: `completed` with
  *   `recovered_tool_failures` (the failed calls stay in the evidence; 2026-12-05: 45 of 85 partial runs were this);
  * - otherwise `completed`. Calls rejected before dispatch carry no side-effect evidence.
  */
-export function finalAnswerStop(reports: readonly ToolCallReport[], answer?: Message): RunStop {
+export function finalAnswerStop(reports: readonly ToolCallReport[], answer?: Message, history: readonly Message[] = []): RunStop {
   const count = (status: ToolCallReport['status']) => reports.filter(report => report.status === status).length;
   const succeeded = count('succeeded');
   const failed = count('failed');
@@ -56,7 +80,7 @@ export function finalAnswerStop(reports: readonly ToolCallReport[], answer?: Mes
   const closing = closingNotice(answer);
   if (closing !== undefined) return { status: 'partial', reason: closing };
   if (failed > 0 && succeeded === 0) return { status: 'failed', reason: 'tool_failures' };
-  if (failed > 0) return unrecoveredFailures(reports) > 0
+  if (failed > 0) return unrecoveredFailures(reports, history) > 0
     ? { status: 'partial', reason: 'tool_failures' } : { status: 'completed', reason: 'recovered_tool_failures' };
   return { status: 'completed', reason: 'final_answer' };
 }

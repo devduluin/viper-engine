@@ -2,7 +2,8 @@ import type { Message, ToolCall } from '../../contracts/messages/message.js';
 import { parseMessage } from '../../contracts/messages/parse-message.js';
 import { executeCalls } from '../execution/execute-calls.js';
 import type { ToolCallReport } from '../execution/dispatch.js';
-import type { ExecutionStopReason } from '../policies/limits.js';
+import { RunInterrupted } from '../policies/control.js';
+import { BudgetExceeded, type BudgetReason, type ExecutionStopReason } from '../policies/limits.js';
 import { isAgentTool } from './agent-definitions.js';
 import { runAgentCall } from './agent-tools.js';
 import { isMemoryTool } from './memory-definitions.js';
@@ -23,7 +24,7 @@ function partitionBatchCalls(context: StepContext, calls: readonly ToolCall[]) {
   return { mcpCalls, nativeCalls };
 }
 
-function unexecutedNativeResult(context: StepContext, call: ToolCall, reason: ExecutionStopReason | 'approval_required' | undefined): Message {
+function unexecutedNativeResult(context: StepContext, call: ToolCall, reason: BudgetReason | ExecutionStopReason | 'approval_required' | undefined): Message {
   const error = reason === 'cancelled'
     ? 'Run cancelled before this call was executed.'
     : reason === 'approval_required'
@@ -36,7 +37,7 @@ function unexecutedNativeResult(context: StepContext, call: ToolCall, reason: Ex
 }
 
 async function settleUnexecutedNativeCalls(
-  context: StepContext, calls: readonly ToolCall[], reason: ExecutionStopReason | 'approval_required' | undefined, append: AppendMessages,
+  context: StepContext, calls: readonly ToolCall[], reason: BudgetReason | ExecutionStopReason | 'approval_required' | undefined, append: AppendMessages,
 ): Promise<void> {
   if (calls.length > 0) await append(context, calls.map(call => unexecutedNativeResult(context, call, reason)));
 }
@@ -69,12 +70,18 @@ async function executeNativeCalls(context: StepContext, calls: readonly ToolCall
       return { open, interrupted };
     }
     const call = calls[index]!;
-    if (isMemoryTool(call.name)) {
-      await append(context, [await runMemoryCall(context, call)]);
-    } else {
-      const settled = await runAgentCall(context, call);
-      open += settled.open;
-      await append(context, [settled.message]);
+    try {
+      if (isMemoryTool(call.name)) {
+        await append(context, [await runMemoryCall(context, call)]);
+      } else {
+        const settled = await runAgentCall(context, call);
+        open = Math.max(0, open + settled.open - settled.cancelled);
+        await append(context, [settled.message]);
+      }
+    } catch (error) {
+      if (!(error instanceof BudgetExceeded || error instanceof RunInterrupted)) throw error;
+      await settleUnexecutedNativeCalls(context, calls.slice(index), error.reason, append);
+      throw error;
     }
   }
   return { open };

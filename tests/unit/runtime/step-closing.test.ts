@@ -38,3 +38,15 @@ test('round-trips the closing-step policy with durable limits', () => {
     limits: { maxSteps: 25, reserveFinalStep: true } }, 100);
   assert.equal(decodeState(encodeState(state)).limits.reserveFinalStep, true);
 });
+
+test('gives the final step-limit closing call up to 8192 output tokens instead of 1024', async () => {
+  const mcp = new StubMcp(() => success({ ok: true }));
+  const loop = harness([callsOf(['lookup-1', 'lookup']), finalText('Ringkasan AI berhasil selesai.')], mcp, {
+    input: { maxOutputTokens: 8192, maxModelCalls: 2, limits: { maxSteps: 2, maxToolCalls: 2, reserveFinalStep: true } },
+  });
+  const result = await run(loop);
+  assert.equal(result.status, 'partial');
+  assert.equal(result.reason, 'step_limit');
+  assert.equal(loop.model.requests.at(-1)?.maxOutputTokens, 8192);
+  assert.match(JSON.stringify(result.messages.at(-1)), /Ringkasan AI berhasil selesai/);
+});

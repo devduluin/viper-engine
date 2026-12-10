@@ -31,9 +31,24 @@ export interface StepContext {
   readonly discovery: ToolDiscovery;
 }
 
+export interface ModelRecoveryState {
+  readonly outputRetries: number;
+  readonly invalidRetries: number;
+  readonly transientRetries: number;
+  readonly boost: number;
+  /**
+   * Which transient instruction accompanies the next request. Persisted as a stable ID, never as text: the wording
+   * may change between releases without breaking the resume of a stored run.
+   */
+  readonly notice?: RecoveryNoticeId;
+}
+
+export type RecoveryNoticeId = 'output_limit' | 'invalid_response';
+
 export interface RunLoopInput {
   /** Trusted persisted execution state, validated by the application; never request JSON. */
-  readonly resume?: { readonly budget: BudgetState; readonly modelCalls: number; readonly reports: readonly ToolCallReport[]; readonly contextCheckpoint?: ContextCheckpoint; readonly toolDiscovery?: ToolDiscoveryState };
+  readonly resume?: { readonly budget: BudgetState; readonly modelCalls: number; readonly reports: readonly ToolCallReport[];
+    readonly contextCheckpoint?: ContextCheckpoint; readonly toolDiscovery?: ToolDiscoveryState; readonly recovery?: ModelRecoveryState };
   readonly toolDiscovery?: Partial<ToolDiscoveryConfig>;
   readonly inheritedTools?: readonly string[];
   readonly context?: Partial<ContextBudget>;
@@ -71,6 +86,7 @@ export type RuntimeEvent =
   | { readonly type: 'model_call_started'; readonly stepId: StepId; readonly modelCallId: ModelCallId; readonly contextCheckpoint?: ContextCheckpoint;
       readonly taskTokens?: 'work' | 'closing' }
   | { readonly type: 'model_call_finished'; readonly modelCallId: ModelCallId; readonly ok: boolean; readonly usage: ModelUsage; readonly failureCode?: ModelFailure['code']; readonly failureDetail?: string }
+  | { readonly type: 'model_recovery_updated'; readonly recovery?: ModelRecoveryState }
   | { readonly type: 'message_appended'; readonly message: Message; readonly decision?: 'final' | 'tool_calls' | 'needs_input' }
   | { readonly type: 'batch_finished' }
   | { readonly type: 'run_stopped'; readonly status: RunLoopStatus; readonly reason: RunStopReason; readonly modelFailureCode?: ModelFailure['code'] };
@@ -142,8 +158,8 @@ export interface LoopState {
   readonly reports: ToolCallReport[];
   modelCalls: number;
   contextCheckpoint?: ContextCheckpoint;
-  /** Current recovery episode after a cut-off or unusable model response (transient, never persisted). */
-  recovery?: { outputRetries: number; invalidRetries: number; transientRetries: number; boost: number; notice?: string };
+  /** Current recovery episode after a cut-off or unusable/transient model response (persisted in checkpoints). */
+  recovery?: ModelRecoveryState;
 }
 
 export type Emit = (event: RuntimeEvent) => Promise<void>;

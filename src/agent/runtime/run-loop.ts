@@ -94,11 +94,26 @@ function preflightStop(context: StepContext, stop: RunStop): Promise<RunStop> | 
   return stop.status === 'failed' ? withLimitNotice(context, stop) : stop;
 }
 
+async function emitRecoveryChange(context: StepContext, before: StepContext['state']['recovery']) {
+  if (context.state.recovery === before) return;
+  await context.emit({ type: 'model_recovery_updated', ...(context.state.recovery === undefined ? {} : { recovery: context.state.recovery }) });
+}
+
 async function recovering(context: StepContext, step: Awaited<ReturnType<typeof requestDecision>>): Promise<boolean> {
-  if (step.kind === 'invalid') return recoverModelFailure(context.state, 'invalid');
-  if (step.kind !== 'failure') { settleRecovery(context.state); return false; }
+  const before = context.state.recovery;
+  if (step.kind === 'invalid') {
+    const retry = recoverModelFailure(context.state, 'invalid');
+    await emitRecoveryChange(context, before);
+    return retry;
+  }
+  if (step.kind !== 'failure') { settleRecovery(context.state); await emitRecoveryChange(context, before); return false; }
   const wait = transientRetryWait(context, step.failure);
-  if (wait === undefined) return recoverModelFailure(context.state, step.failure);
+  if (wait === undefined) {
+    const retry = recoverModelFailure(context.state, step.failure);
+    await emitRecoveryChange(context, before);
+    return retry;
+  }
+  await emitRecoveryChange(context, before);
   await delay(wait, { signal: context.control.signal }).catch(() => undefined); // Stop/deadline: preflight reports it
   return true;
 }
@@ -135,7 +150,7 @@ async function concludeAnswer(context: StepContext, decision: Exclude<ModelDecis
   interrupted: ReturnType<StepContext['control']['check']>): Promise<RunStop | undefined> {
   if (interrupted !== undefined) return guardedStop(interrupted, context.state.reports);
   if (await appendSteering(context)) return undefined; // answer the user's new message before concluding
-  if (decision.kind === 'final') return finalAnswerStop(context.state.reports, context.state.history.at(-1));
+  if (decision.kind === 'final') return finalAnswerStop(context.state.reports, context.state.history.at(-1), context.state.history);
   return { status: 'waiting_for_input', reason: 'needs_input', question: decision.question };
 }
 
@@ -153,9 +168,8 @@ const isAuxiliary = (step: Step): step is AuxiliaryStep => AUXILIARY.has(step.ki
 /** Steps answered outside MCP dispatch; only a sub-agent wait can stop the run (it parks). */
 async function auxiliaryStep(context: StepContext, step: AuxiliaryStep): Promise<RunStop | undefined> {
   if (step.kind === 'agents') return runAgentTools(context, step.assistant, step.calls);
-  if (step.kind === 'memory') await runMemoryTools(context, step.assistant, step.calls);
-  else if (step.kind === 'discovery') await discoverTools(context, step.assistant, step.call);
-  else if (step.kind === 'ask_rejected') await rejectAsk(context, step.assistant, step.call, step.reason);
-  else await runClientTools(context, step.assistant, step.calls);
-  return undefined;
+  if (step.kind === 'memory') return runMemoryTools(context, step.assistant, step.calls);
+  if (step.kind === 'discovery') { await discoverTools(context, step.assistant, step.call); return undefined; }
+  if (step.kind === 'ask_rejected') { await rejectAsk(context, step.assistant, step.call, step.reason); return undefined; }
+  return runClientTools(context, step.assistant, step.calls);
 }

@@ -61,3 +61,18 @@ test('a client that cannot answer yields an error result, not a failed run; unkn
   const results = result.messages.filter(message => message.role === 'tool');
   assert.deepEqual(results.map(message => message.role === 'tool' ? [message.toolCallId, message.outcome] : []), [['p1', 'error'], ['p2', 'error']]);
 });
+
+test('interrupting a client tool batch midway keeps assistant and tool results paired', async () => {
+  const controller = new AbortController();
+  const { clientTools } = port(async call => {
+    if (call.toolCallId === 'p1') { controller.abort(); return { outcome: 'success', data: { ok: true } }; }
+    return { outcome: 'success', data: { second: true } };
+  });
+  const h = harness([callsOf(['p1', 'client__read_page'], ['p2', 'client__read_page'])], new StubMcp(() => assert.fail('no MCP')), {
+    input: { signal: controller.signal },
+    deps: { clientTools },
+  });
+  const result = await run(h);
+  assert.equal(result.status, 'cancelled');
+  assertMessageHistory([...h.input.history.messages, ...result.messages], { allowPendingToolCalls: false });
+});

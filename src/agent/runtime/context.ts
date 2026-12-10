@@ -8,6 +8,7 @@ import type { RunLoopDependencies, RunLoopInput } from './types.js';
 import { resolveContextBudget } from '../../contracts/context/budget.js';
 import { parseContextCheckpoint } from '../../contracts/context/parse-checkpoint.js';
 import { assertContextCheckpoint } from '../context/checkpoint.js';
+import { parseRecoveryState } from './recovery.js';
 
 function contextState(input: RunLoopInput) {
   const saved = input.resume?.contextCheckpoint;
@@ -35,6 +36,15 @@ function discoveryFor(input: RunLoopInput) {
     saved, fresh ? input.history.messages : undefined, fresh ? input.inheritedTools : undefined);
 }
 
+function initialLoopState(input: RunLoopInput) {
+  return {
+    history: [...input.history.messages], appended: [], reports: [...(input.resume?.reports ?? [])],
+    modelCalls: input.resume?.modelCalls ?? 0,
+    ...contextState(input),
+    ...(input.resume?.recovery === undefined ? {} : { recovery: parseRecoveryState(input.resume.recovery) }),
+  };
+}
+
 /** Server-owned working context; never reconstruct this object from client JSON. */
 export function createLoopContext(input: RunLoopInput, deps: RunLoopDependencies): StepContext {
   if (!Number.isSafeInteger(input.maxModelCalls) || input.maxModelCalls < 1) {
@@ -46,12 +56,10 @@ export function createLoopContext(input: RunLoopInput, deps: RunLoopDependencies
     ...(input.context === undefined ? {} : { context: resolveContextBudget(input.context) }) });
   const limits = resolveRunLimits(input.limits);
   const discovery = discoveryFor(input);
-  const context = contextState(input);
   return {
     input, deps, index: discovery.index, discovery,
     control: new RunControl(deps.clock, limits.maxDurationMs, input.deadlineAt, input.signal),
-    state: { history: [...input.history.messages], appended: [], reports: [...(input.resume?.reports ?? [])], modelCalls: input.resume?.modelCalls ?? 0,
-      ...context },
+    state: initialLoopState(input),
     budget: new RunBudget(limits, input.scope, input.runId, input.resume?.budget),
     emit: async event => { await deps.onEvent?.(Object.freeze(event)); },
   };

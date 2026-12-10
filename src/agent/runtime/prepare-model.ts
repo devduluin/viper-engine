@@ -10,8 +10,13 @@ import { outputAllowance, recoveryInstructions } from './recovery.js';
 import { parseMessage } from '../../contracts/messages/parse-message.js';
 import { resolveContextBudget, type ContextBudget } from '../../contracts/context/budget.js';
 
+const TOKEN_CLOSING_MAX_OUTPUT_TOKENS = 1024;
+const STEP_CLOSING_MAX_OUTPUT_TOKENS = 8192;
+
 export function closingOutputAllowance(context: StepContext): number {
-  return Math.min(context.input.maxOutputTokens, 1024);
+  const budgetCap = Math.max(TOKEN_CLOSING_MAX_OUTPUT_TOKENS, Math.floor(context.budget.tokens.remaining / 4));
+  const cap = context.budget.isFinalStep() ? Math.min(STEP_CLOSING_MAX_OUTPUT_TOKENS, budgetCap) : TOKEN_CLOSING_MAX_OUTPUT_TOKENS;
+  return Math.min(context.input.maxOutputTokens, cap);
 }
 const CLOSE_NOTICE = 'Give the user a concise final answer now in their language. '
   + 'Report only work and results supported by the conversation, distinguish unfinished or unverified work, and suggest concrete next steps. '
@@ -25,9 +30,10 @@ function modelInstructions(context: StepContext, closing: boolean) {
   return [...(context.input.instructions ?? []), ...notice];
 }
 
-function closingContextBudget(options: Partial<ContextBudget>, remaining: number): ContextBudget {
+function closingContextBudget(options: Partial<ContextBudget>, remaining: number, closingOutput: number): ContextBudget {
   const budget = resolveContextBudget(options);
-  const target = Math.min(remaining, budget.compactAtTokens ?? budget.windowTokens);
+  const minTarget = Math.min(budget.windowTokens, budget.framingReserveTokens + closingOutput + 512);
+  const target = Math.min(budget.windowTokens, Math.max(minTarget, remaining), budget.compactAtTokens ?? budget.windowTokens);
   return target <= budget.framingReserveTokens ? budget : { ...budget, compactAtTokens: target };
 }
 
@@ -45,14 +51,15 @@ export async function prepareModelContext(context: StepContext, stepId: StepId, 
   const evidence = closing || provider === undefined ? [] : await context.control.call(signal => provider(
     { scope: input.scope, conversationId: input.conversationId, runId: input.runId }, { signal }));
   const stableToolCount = closing ? undefined : context.discovery.stableToolCount;
+  const maxOutputTokens = closing ? closingOutputAllowance(context) : outputAllowance(context);
   const source = { scope: input.scope, conversationId: input.conversationId, runId: input.runId, stepId, modelCallId,
-    model: input.model, maxOutputTokens: closing ? closingOutputAllowance(context) : outputAllowance(context),
+    model: input.model, maxOutputTokens,
     tools: await modelTools(context, closing),
     ...(stableToolCount === undefined ? {} : { stableToolCount }),
     history: { ...input.history, messages: state.history }, instructions: modelInstructions(context, closing), evidence,
     discoveryExchanges: context.discovery.exchanges, deadlineAt: context.control.deadlineAt };
   if (input.context === undefined) return assembleContext(source, deps.model.capabilities, deps.clock.now());
-  const budget = closing ? closingContextBudget(input.context, Math.min(context.budget.tokens.remaining, available)) : input.context;
+  const budget = closing ? closingContextBudget(input.context, Math.min(context.budget.tokens.remaining, available), maxOutputTokens) : input.context;
   const prepared = prepareContext(source, deps.model.capabilities, deps.clock.now(), budget,
     state.contextCheckpoint, input.contextStartMessageId, deps.model.projectObservations, !closing);
   state.contextCheckpoint = prepared.checkpoint;

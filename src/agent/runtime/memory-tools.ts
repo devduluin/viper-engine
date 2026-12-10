@@ -1,4 +1,5 @@
-import type { StepContext } from './types.js';
+import type { RunStop, StepContext } from './types.js';
+import { runAuxiliaryBatch } from './auxiliary-batch.js';
 import type { AssistantMessage, Message, ToolCall } from '../../contracts/messages/message.js';
 import type { JsonObject } from '../../contracts/messages/json.js';
 import { parseJsonObject } from '../../contracts/messages/json.js';
@@ -15,13 +16,21 @@ export async function runMemoryCall(context: StepContext, call: ToolCall): Promi
     outcome: outcome.ok ? 'success' : 'error', content: [{ type: 'json', data: outcome.data }] });
 }
 
+function abortedMemoryResult(context: StepContext, call: ToolCall, reason: string): Message {
+  return parseMessage({
+    id: context.deps.ids.next('message'), role: 'tool', toolCallId: call.id, outcome: 'error',
+    content: [{ type: 'json', data: { error: reason === 'cancelled' ? 'Run cancelled before this call was executed.' : 'Runtime limit prevents further dispatch.' } }],
+  });
+}
+
 /** Native memory exposes read/propose only; paired results share the durable journal. */
-export async function runMemoryTools(context: StepContext, assistant: AssistantMessage, calls: readonly ToolCall[]) {
-  const results: Message[] = [];
-  for (const call of calls) results.push(await runMemoryCall(context, call));
-  const messages = [assistant, ...results];
-  context.state.history.push(...messages); context.state.appended.push(...messages);
-  await context.emit({ type: 'client_tools_completed', messages });
+export function runMemoryTools(context: StepContext, assistant: AssistantMessage, calls: readonly ToolCall[]): Promise<RunStop | undefined> {
+  return runAuxiliaryBatch(
+    context, assistant, calls,
+    call => runMemoryCall(context, call),
+    message => message,
+    (call, reason) => abortedMemoryResult(context, call, reason),
+  );
 }
 async function invoke(context: StepContext, call: ToolCall): Promise<{ ok: boolean; data: JsonObject }> {
   const memory = context.deps.userMemory;
