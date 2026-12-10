@@ -12,7 +12,7 @@ import type { StateResult } from '../../../contracts/state/result.js';
 import { applyRunTransition, requestRunCancellation } from '../../../contracts/state/transitions.js';
 import type { RunTransitionRequest } from '../../../contracts/state/transitions.js';
 import { TOOL_CALL_STATUSES } from '../../../contracts/state/tool-call-state.js';
-import { appendEvents, leaseConflict, lockRun, NOT_FOUND } from './run-lock.js';
+import { appendEvents, leaseConflict, lockAncestorsTopDown, lockRun, NOT_FOUND } from './run-lock.js';
 import type { LockedRun } from './run-lock.js';
 import {
   asRow, CONVERSATION_COLUMNS, conversationRecord, member, MS_PARAM, ownerColumns, RUN_COLUMNS, runRecord,
@@ -130,7 +130,7 @@ export class PostgresRunStore implements RunStore {
     decide: (run: LockedRun, tx: SqlQueryable) => Promise<StateResult<RunRecord>>,
   ): Promise<StateResult<RunRecord>> {
     return withTransaction(this.pool, async tx => {
-      await lockAncestorsTopDown(tx, id);
+      await lockAncestorsTopDown(tx, scope, id);
       const locked = await lockRun(tx, scope, id);
       if (!locked.ok) return locked;
       const next = await decide(locked.value, tx);
@@ -140,14 +140,4 @@ export class PostgresRunStore implements RunStore {
       return next;
     });
   }
-}
-
-async function lockAncestorsTopDown(tx: SqlQueryable, id: RunId): Promise<void> {
-  await tx.query(`SELECT r.id FROM viper_engine.runs r WHERE r.id IN (
-    WITH RECURSIVE anc AS (
-      SELECT id, parent_run_id, depth FROM viper_engine.runs WHERE id = $1
-      UNION ALL
-      SELECT p.id, p.parent_run_id, p.depth FROM viper_engine.runs p JOIN anc ON p.id = anc.parent_run_id
-    ) SELECT id FROM anc
-  ) ORDER BY r.depth ASC, r.id ASC FOR UPDATE`, [id]);
 }

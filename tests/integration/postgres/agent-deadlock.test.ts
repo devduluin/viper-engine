@@ -4,6 +4,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createDatabase } from './database.js';
 import type { IsolatedDatabase } from './database.js';
 import { PostgresRunStore } from '../../../src/adapters/persistence/postgres/run-store.js';
+import { PostgresRunJournal } from '../../../src/adapters/persistence/postgres/run-journal.js';
+import { transactionPool } from '../../../src/adapters/persistence/postgres/journal-commands.js';
+import { withTransaction } from '../../../src/adapters/persistence/postgres/sql-client.js';
 import type { SqlPool } from '../../../src/adapters/persistence/postgres/sql-client.js';
 import { parseId } from '../../../src/contracts/identity/ids.js';
 import { testScope } from '../../support/agent/setup.js';
@@ -115,4 +118,41 @@ test('P0-D2: two siblings settling concurrently wake the parked parent exactly o
   const open = await pool.query(`SELECT count(*)::int AS n FROM viper_engine.run_links
     WHERE from_run_id = 'parent' AND kind = 'awaits' AND satisfied_at IS NULL`);
   assert.equal(open.rows[0]!.n, 0);
+});
+
+test('the journal waits for the parent before locking a child that is being cancelled', { timeout: 12_000 }, async () => {
+  const database = await createDatabase();
+  databases.push(database);
+  const pool = database.pool;
+  await conv(pool, 'conv-1');
+  await run(pool, 'parent', 'running');
+  await run(pool, 'c1', 'running', ['parent', 'parent', 1, 'explorer', 'k1']);
+  await pool.query(`UPDATE viper_engine.runs SET lease_owner = 'worker', lease_fence = 1,
+    lease_expires_at = now() + interval '30 seconds' WHERE id = 'c1'`);
+  const child = parseId('run', 'c1');
+  const before = await rowOf(pool, child);
+  let reachedAncestors!: () => void;
+  const ancestorQuery = new Promise<void>(resolve => { reachedAncestors = resolve; });
+  const journal = new PostgresRunJournal({ ...transactionPool(pool), transaction: work => withTransaction(pool, tx => work({
+    query: (sql, values) => {
+      if (sql.includes('WITH RECURSIVE anc')) reachedAncestors();
+      return tx.query(sql, values);
+    },
+  })) });
+  const settling = withTransaction(pool, async tx => {
+    await tx.query(`SELECT id FROM viper_engine.runs WHERE id = 'parent' FOR UPDATE`);
+    const commit = journal.commit(OWNER, child, { lease: { workerId: 'worker', fence: 1 }, at: Date.now(), expectedRevision: 0, state: {},
+      commands: [{ kind: 'run_transition', input: { to: 'completed', expectedRevision: before.revision, at: Date.now(), events: [] } }] });
+    const result = Promise.allSettled([commit]);
+    await Promise.race([ancestorQuery, commit]);
+    const cancelled = await new PostgresRunStore(transactionPool(tx)).requestCancellation(OWNER, child, Date.now(), []);
+    assert.equal(cancelled.ok, true);
+    return { result };
+  });
+  const { result } = await settling;
+  const [commit] = await result;
+  assert.equal(commit?.status, 'fulfilled', commit && reasonOf(commit));
+  if (commit?.status === 'fulfilled' && !commit.value.ok) assert.equal(commit.value.error.code, 'revision_conflict');
+  else assert.fail('the child revision should advance after cancellation');
+  assert.equal((await rowOf(pool, child)).cancel, true);
 });

@@ -8,7 +8,7 @@ import { stateConflict } from '../../../contracts/state/result.js';
 import { parseJsonObject } from '../../../contracts/messages/json.js';
 import { isTerminalRunStatus } from '../../../contracts/state/run-state.js';
 import { applyCommand, transactionPool } from './journal-commands.js';
-import { leaseConflict, lockRun } from './run-lock.js';
+import { leaseConflict, lockAncestorsTopDown, lockRun } from './run-lock.js';
 import { asRow, integer, ownerColumns } from './rows.js';
 import { PostgresCheckpointReader } from './checkpoint-reader.js';
 import type { SqlPool } from './sql-client.js';
@@ -31,6 +31,7 @@ export class PostgresRunJournal implements RunJournal {
     try {
       return await withTransaction(this.pool, async tx => {
         if (input.taskTokens !== undefined) await lockTaskTokens(tx, scope, runId);
+        await lockAncestorsTopDown(tx, scope, runId);
         const locked = await lockRun(tx, scope, runId);
         if (!locked.ok) return stateConflict<RunCheckpoint>(locked.error);
         const run = locked.value.record;

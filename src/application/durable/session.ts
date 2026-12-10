@@ -10,6 +10,7 @@ import type { StepContext } from '../../agent/runtime/model-step.js';
 import type { DurableDriverDependencies } from './types.js';
 import { decodeState, encodeState } from './state.js';
 import { createLoopContext } from '../../agent/runtime/context.js';
+import { countAskRequests } from '../../agent/runtime/ask-user.js';
 import type { DurableState } from './state.js';
 import type { LeaseGuard } from './lease-guard.js';
 import { resumeContext } from './context-state.js';
@@ -92,6 +93,7 @@ export class DurableSession {
     this.context = createLoopContext({ ...previous.input,
       history: { ...previous.input.history, messages: checkpoint.history },
       resume: { modelCalls: state.modelCalls, budget: state.budget, reports: state.reports, ...resumeContext(state),
+        askQuestions: countAskRequests(checkpoint.history, checkpoint.runMessageIds),
         ...(state.recovery === undefined ? {} : { recovery: state.recovery }) },
     }, previous.deps);
   }

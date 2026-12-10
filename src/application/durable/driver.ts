@@ -13,6 +13,7 @@ import type { RunClaim } from '../../contracts/state/leases.js';
 import { isTerminalRunStatus } from '../../contracts/state/run-state.js';
 import { deliveryPlan } from './plan.js';
 import { contextPlan, resumeContext } from './context-state.js';
+import { countAskRequests } from '../../agent/runtime/ask-user.js';
 import { parseApprovalTtl } from '../runs/approval-ttl.js';
 import { takeSteering } from './steering.js';
 import { subAgentWiring } from './agents.js';
@@ -98,7 +99,8 @@ export class DurableRunDriver {
       model: state.model, maxModelCalls: state.maxModelCalls, maxOutputTokens: state.maxOutputTokens, limits: state.limits, deadlineAt: state.deadlineAt,
       history: { scope, conversationId: claim.conversationId, messages: session.checkpoint.history },
       ...optionalInheritedTools(loaded.value.inheritedTools),
-      signal: guard.controller.signal, resume: resumeInput(state),
+      signal: guard.controller.signal, resume: { ...resumeInput(state),
+        askQuestions: countAskRequests(session.checkpoint.history, session.checkpoint.runMessageIds) },
     }, { ...loopDependencies(runDeps, isolated), policy: { decide: (tool, call) => policy(session, tool, call),
       rejection: (tool, call) => policyRejection(session, tool, call) },
       ...sharedTokenAccounting(runDeps, scope, claim.runId, isolated),
