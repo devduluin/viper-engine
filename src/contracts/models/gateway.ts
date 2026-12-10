@@ -54,6 +54,7 @@ export type ModelResult =
 
 export type ModelStreamEvent =
   | { readonly type: 'text_delta'; readonly modelCallId: ModelCallId; readonly text: string }
+  | { readonly type: 'reasoning_delta'; readonly modelCallId: ModelCallId }
   | { readonly type: 'tool_call_delta'; readonly modelCallId: ModelCallId; readonly toolCallId: ToolCallId; readonly argumentsDelta: string }
   | { readonly type: 'usage'; readonly modelCallId: ModelCallId; readonly usage: ModelUsage };
 
@@ -65,7 +66,11 @@ export interface ModelCallOptions {
 
 export interface ModelGateway {
   readonly capabilities: ModelCapabilities;
-  /** Trusted host projection, reapplied to every fit candidate. Preserve message order, identities and calls. */
-  readonly projectObservations?: (messages: readonly Message[]) => readonly Message[];
+  /**
+   * Trusted host projection, reapplied to every fit candidate before the context budget is estimated and reserved.
+   * Preserve message order, identities and calls. The candidate request is provided so the projection can budget
+   * host-injected context (run context, guidance, recall hints) instead of adding it after the reservation.
+   */
+  readonly projectObservations?: (messages: readonly Message[], request: ModelRequest) => readonly Message[];
   generate(request: ModelRequest, options?: ModelCallOptions): Promise<ModelResult>;
 }
