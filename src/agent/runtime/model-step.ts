@@ -114,7 +114,7 @@ async function dispatchDecision(context: StepContext, prepared: Prepared, closin
   const result = await generate(context, request, closing);
   const limit = context.budget.output('model', result);
   const usage = parseModelUsage(result.usage);
-  context.budget.tokens.settle(reservation.reserved, usage);
+  context.budget.tokens.settle(reservation.reserved, usage, !result.ok && result.error.unbilled === true);
   await finishModelCall(context, request.modelCallId, result, usage);
   assertDispatchAllowed(context, limit);
   if (closing) return closeDecision(context, result);

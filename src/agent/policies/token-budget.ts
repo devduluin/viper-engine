@@ -36,10 +36,14 @@ export class TokenBudget {
   }
   /** A refused journal reservation never reached the provider. */
   release(reserved: number) { this.charged -= reserved; }
-  settle(reserved: number, usage: ModelUsage) {
+  /**
+   * Replace the reservation by the reported usage. Without a report the reservation stays charged, except for a call
+   * the gateway marked `unbilled` (failed before any output): that charge is returned. Reported usage always wins.
+   */
+  settle(reserved: number, usage: ModelUsage, unbilled = false) {
     if (!this.enabled) return;
-    const actual = usage.source === 'provider' && usage.inputTokens !== null && usage.outputTokens !== null
-      ? usage.inputTokens + usage.outputTokens : reserved;
+    const reported = usage.source === 'provider' && usage.inputTokens !== null && usage.outputTokens !== null;
+    const actual = reported ? usage.inputTokens! + usage.outputTokens! : unbilled ? 0 : reserved;
     this.charged = Math.min(Number.MAX_SAFE_INTEGER, this.charged - reserved + actual);
   }
   assertAvailable() { if (this.enabled && this.charged > this.maximum) throw new BudgetExceeded('token_limit'); }

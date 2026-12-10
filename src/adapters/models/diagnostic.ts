@@ -19,8 +19,20 @@ export function providerDiagnostic(error: ProviderApiError): string | undefined 
   return parts.length ? parts.join(' ') : undefined;
 }
 
+/**
+ * An HTTP error status means the provider answered the request itself with a refusal, before any stream began, so
+ * nothing was generated or billed. Connection loss, timeouts, aborts and errors raised inside an open stream have no
+ * such status and stay unmarked: the run budget keeps their reservation.
+ */
+function rejectedBeforeStream(error: ProviderApiError): boolean {
+  return typeof error.status === 'number' && error.status >= 400 && error.status <= 599;
+}
+
 export function withDiagnostic(failure: ModelFailure, error: unknown, isApiError: boolean): ModelFailure {
   if (!isApiError) return failure;
-  const diagnostic = providerDiagnostic(error as ProviderApiError);
-  return diagnostic === undefined ? failure : Object.freeze({ ...failure, diagnostic });
+  const provider = error as ProviderApiError;
+  const diagnostic = providerDiagnostic(provider);
+  const unbilled = rejectedBeforeStream(provider) && failure.code !== 'cancelled' && failure.code !== 'timeout';
+  if (diagnostic === undefined && !unbilled) return failure;
+  return Object.freeze({ ...failure, ...(diagnostic === undefined ? {} : { diagnostic }), ...(unbilled ? { unbilled: true as const } : {}) });
 }

@@ -46,6 +46,12 @@ export interface ModelFailure {
   readonly retryable: boolean;
   /** Safe provider metadata (HTTP status, error type, request id); never provider error text. */
   readonly diagnostic?: string;
+  /**
+   * Set only when the gateway is certain the provider produced no output and billed nothing (the request was rejected
+   * or never reached it, before the first stream byte). The run budget then returns the reservation instead of
+   * keeping it as a conservative charge. Absent means unknown: the reservation stays charged.
+   */
+  readonly unbilled?: true;
 }
 
 export type ModelResult =
