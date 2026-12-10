@@ -13,13 +13,14 @@ import { prefixDigest, summarizedPrefix } from './summary.js';
 import { assertContextCheckpoint } from './checkpoint.js';
 import { assertMessageHistory } from '../../contracts/messages/history.js';
 import { withDiscoveryExchanges } from './transient.js';
-import { measuredBytes, projectMedia } from './media.js';
+import { projectMedia } from './media.js';
+import { measuredRequestBytes } from './metrics.js';
 import { compactInheritedToolResults, compactIntraTurn, intraTurnPlan, replayIntraTurn } from './intra-turn.js';
 import { inheritedHistoryCut } from './inherited-history.js';
 
 interface Selection { readonly request: ModelRequest; readonly covered: number; readonly digest: string; readonly excerpt: string }
 type ProjectObservations = (messages: readonly Message[], request: ModelRequest) => readonly Message[];
-const bytes = measuredBytes;
+const bytes = measuredRequestBytes;
 function fits(request: ModelRequest, budget: ContextBudget): boolean {
   return bytes(request) <= budget.maxInputBytes && estimateContextText(request).tokens + request.maxOutputTokens + budget.framingReserveTokens <= budget.windowTokens;
 }

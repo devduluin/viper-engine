@@ -32,13 +32,33 @@ export function estimateTextTokens(
   factors: Partial<TextTokenFactors> = {},
 ): TextTokenEstimate {
   if (typeof text !== 'string') throw new TypeError('Token estimation expects text');
+  if (text.length === 0) { resolveFactors(factors); return estimate(0); }
+  return estimateTokensFromCounts({ length: text.length, words: countWords(text), latin: isLatinText(text) }, factors);
+}
+
+/** Measurements `estimateTextTokens` derives from a text; callers that already know them (cached per piece) skip the rescan. */
+export interface TextCounts {
+  /** UTF-16 code units. */
+  readonly length: number;
+  /** Whitespace-separated words (as `text.trim().split(/\s+/)`). */
+  readonly words: number;
+  /** Whether every character is a Latin letter, digit, whitespace or punctuation. */
+  readonly latin: boolean;
+}
+
+/** The blend of `estimateTextTokens`, from precomputed counts. `length` 0 estimates 0 tokens. */
+export function estimateTokensFromCounts(counts: TextCounts, factors: Partial<TextTokenFactors> = {}): TextTokenEstimate {
   const resolved = resolveFactors(factors);
-  if (text.length === 0) return estimate(0);
-  const byChar = Math.ceil(text.length / resolved.charsPerToken);
-  const byWord = Math.ceil(countWords(text) * resolved.tokensPerWord);
-  const charWeight = LATIN_TEXT.test(text) ? 0.5 : 0.7;
+  if (counts.length === 0) return estimate(0);
+  const byChar = Math.ceil(counts.length / resolved.charsPerToken);
+  const byWord = Math.ceil(counts.words * resolved.tokensPerWord);
+  const charWeight = counts.latin ? 0.5 : 0.7;
   const blended = Math.ceil(byChar * charWeight + byWord * (1 - charWeight));
   return estimate(Math.max(1, blended));
+}
+
+export function isLatinText(text: string): boolean {
+  return LATIN_TEXT.test(text);
 }
 
 function resolveFactors(factors: Partial<TextTokenFactors>): TextTokenFactors {
@@ -55,7 +75,8 @@ function assertPositiveFactor(name: string, value: unknown): void {
   }
 }
 
-function countWords(text: string): number {
+/** Whitespace-separated words, as the estimator counts them. */
+export function countWords(text: string): number {
   const trimmed = text.trim();
   return trimmed.length === 0 ? 0 : trimmed.split(/\s+/).length;
 }

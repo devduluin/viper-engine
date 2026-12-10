@@ -4,36 +4,32 @@ import type { MessageId } from '../../contracts/identity/ids.js';
 import type { AssistantMessage, Message, ToolCall, ToolResultMessage } from '../../contracts/messages/message.js';
 import type { ModelRequest } from '../../contracts/models/gateway.js';
 import { containsFailureEvidence, extractKeyFacts, rawContentText } from './key-facts.js';
+import { jsonBytes, memoizedByMessage } from './memo.js';
 
-const encoder = new TextEncoder();
 const COMPACTED_TEXT_BLOCK = Object.freeze({ type: 'text' as const, text: '[Assistant text compacted]' });
 const MAX_PROTECTED_SKILLS = 8;
 const MIN_SUMMARY_OMITTED_BYTES = 2000;
 const renderings = new WeakMap<Message, { readonly source: Message; readonly mode: IntraTurnCompaction[1] }>();
-
-function jsonBytes(value: unknown): number {
-  return encoder.encode(JSON.stringify(value)).byteLength;
-}
 
 function withText(message: ToolResultMessage, text: string): ToolResultMessage {
   return Object.freeze({ ...message, content: Object.freeze([Object.freeze({ type: 'text' as const, text })]) });
 }
 
 /** Header-only form; viper-pro parses this exact prefix (`^\[Tool output compacted \((\d+) bytes omitted\)\]`). */
-function headerOnlyToolMessage(message: ToolResultMessage): ToolResultMessage {
+const headerOnlyToolMessage = memoizedByMessage((message: ToolResultMessage): ToolResultMessage => {
   const header = `[Tool output compacted (${jsonBytes(message.content)} bytes omitted)]`;
   const overflow = rawContentText(message).match(/\.viper\/tmp\/mcp-output-[a-z0-9-]+\.txt\b/i)?.[0];
   return withText(message, overflow ? `${header}\nFull output: ${overflow}` : header);
-}
+});
 
-function compactedToolMessage(message: ToolResultMessage): ToolResultMessage {
+const compactedToolMessage = memoizedByMessage((message: ToolResultMessage): ToolResultMessage => {
   const omitted = jsonBytes(message.content);
   const header = headerOnlyToolMessage(message);
   const summary = omitted > MIN_SUMMARY_OMITTED_BYTES ? extractKeyFacts(rawContentText(message)) : '';
   if (!summary) return header;
   const candidate = withText(message, `${(header.content[0] as { text: string }).text}\n${summary}`);
   return jsonBytes(candidate.content) < omitted ? candidate : header;
-}
+});
 
 function compactedArgs(args: ToolCall['arguments']): ToolCall['arguments'] {
   const kept: Record<string, unknown> = { _compacted: true };
@@ -53,13 +49,14 @@ function compactedCall(call: ToolCall): ToolCall {
     : call;
 }
 
-function compactedAssistantMessage(message: AssistantMessage): AssistantMessage {
-  const content = message.content.length > 0 && jsonBytes(message.content) > jsonBytes([COMPACTED_TEXT_BLOCK])
+const COMPACTED_TEXT_BYTES = jsonBytes([COMPACTED_TEXT_BLOCK]);
+const compactedAssistantMessage = memoizedByMessage((message: AssistantMessage): AssistantMessage => {
+  const content = message.content.length > 0 && jsonBytes(message.content) > COMPACTED_TEXT_BYTES
     ? Object.freeze([COMPACTED_TEXT_BLOCK])
     : message.content;
   const toolCalls = message.toolCalls ? Object.freeze(message.toolCalls.map(compactedCall)) : undefined;
   return Object.freeze(toolCalls ? { ...message, content, toolCalls } : { ...message, content });
-}
+});
 
 function compactMessage(message: Message): Message {
   if (renderings.has(message)) return message;

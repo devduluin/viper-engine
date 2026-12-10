@@ -40,7 +40,21 @@ function parseToolResult(input: Record<string, unknown>): ToolResultMessage {
   });
 }
 
+/**
+ * Messages this module produced. They are validated, deeply frozen copies, so parsing one again can only return it:
+ * the step pipeline re-parses the whole history several times per model call, and returning the same object also keeps
+ * identity-keyed measurement caches valid across steps. Private to the module, so it cannot be forged by a caller.
+ */
+const parsedMessages = new WeakSet<object>();
+
 export function parseMessage(value: unknown): Message {
+  if (typeof value === 'object' && value !== null && parsedMessages.has(value)) return value as Message;
+  const message = parseUntrustedMessage(value);
+  parsedMessages.add(message);
+  return message;
+}
+
+function parseUntrustedMessage(value: unknown): Message {
   const input = record(value, 'message');
   if (input['role'] === 'assistant') return parseAssistant(input);
   if (input['role'] === 'tool') return parseToolResult(input);
