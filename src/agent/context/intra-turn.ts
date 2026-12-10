@@ -273,7 +273,12 @@ function compactStages(request: ModelRequest, eligible: ReadonlySet<MessageId>, 
   if (stage1.fitted) return stage1.request;
   const stage2 = binaryCompact(stage1.request, compactableAssistantIndices(stage1.request.messages, eligible), budget, fits);
   if (stage2.fitted) return stage2.request;
-  if (keepSkills) return undefined;
+  // Proactive path (keepSkills): older key-facts stubs still shrink to bare headers (skill reads stay untouched). Without this the
+  // stubs of a long run only ever accumulate, so each compaction lands at a higher floor (measured 2026-12-11: 123k real tokens).
+  if (keepSkills) {
+    const bare = headerOnlyStage(stage2.request, eligible, budget, fits);
+    return bare.fitted ? bare.request : undefined;
+  }
   const stage3Indices = compactableToolIndices(stage2.request.messages, eligible, index => skills.has(index));
   const stage3 = binaryCompact(stage2.request, stage3Indices, budget, fits);
   if (stage3.fitted) return stage3.request;

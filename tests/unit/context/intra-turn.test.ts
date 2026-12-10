@@ -175,3 +175,26 @@ test('a growing stage 2 turn rewrites assistant tool arguments by bucket, not on
   assert.ok(compactions >= 12, `stage 2 compaction must be active (got ${compactions})`);
   assert.ok(rewrites <= Math.ceil(compactions / 4), `stage 2 rewrote ${rewrites} times over ${compactions} calls`);
 });
+
+test('proactive compaction (aggressive=false) shrinks old key-facts stubs to headers so the floor stops rising; skill reads stay protected', () => {
+  const big = (n: number) => Array.from({ length: 300 }, (_, i) => `line ${1000 + i} ERROR detail${n} .viper/tmp/f${i}.txt`).join('\n');
+  const skill = step('s1', 'os__skill_read', `# SKILL 1\n${'rule '.repeat(500)}`);
+  const outputs = Array.from({ length: 6 }, (_, i) => step(`t${i}`, 'os__python_execute', big(i))).flat();
+  const messages = [user('u', 'go'), ...skill, ...outputs, call('end', 'noop')];
+  const protectedIds = ids(messages);
+  const raw = size(request(messages));
+  const summariesOnly = compactIntraTurn(request(messages), protectedIds, budget, candidate => size(candidate) < raw, false)!;
+  // Floor with every output at its bare header, plus slack well below the size of even two key-facts stubs:
+  // key-facts stubs alone cannot reach this limit, only header-only stubs can.
+  const headerFloor = size(request(messages.map(message => message.role === 'tool' && message.id.startsWith('t')
+    ? result(message.id, `[Tool output compacted (${big(0).length} bytes omitted)]`) : message)));
+  const limit = headerFloor + 300;
+  const out = compactIntraTurn(request(messages), protectedIds, budget, candidate => size(candidate) < limit, false);
+  assert.ok(out !== undefined, 'header-only stage must be reachable from the proactive path');
+  assert.ok(size(out) < limit, 'the result fits the limit that key-facts stubs alone could not reach');
+  // Oldest first, only as many as needed: the newest outputs may stay as key-facts stubs.
+  assert.equal(textOf(out, 't0'), textOf(out, 't0').match(HEADER_RE)![0], 'oldest output shrinks to the bare header');
+  assert.ok(textOf(out, 't0').length < textOf(summariesOnly, 't0').length, 'smaller than its key-facts stub');
+  assert.match(textOf(out, 's1'), /^# SKILL 1/, 'skill read is not touched by the header-only stage');
+  assert.deepEqual(compactIntraTurn(request(messages), protectedIds, budget, candidate => size(candidate) < limit, false), out, 'deterministic');
+});
