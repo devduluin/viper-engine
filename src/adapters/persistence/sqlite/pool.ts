@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 import type { SqlConnection, SqlPool, SqlQueryable, SqlResult } from '../postgres/sql-client.js';
 import type { Migration, MigrationReport } from '../postgres/migrate.js';
-import { createQueryProfile } from './query-profile.js';
+import { captureStack, createQueryProfile } from './query-profile.js';
 import type { QueryProfile } from './query-profile.js';
 import { recordedMigrations, verifyMigrationSchema } from './schema-ledger.js';
 import type { SqliteSchema } from './schema-ledger.js';
@@ -177,9 +177,10 @@ export class SqlitePool implements SqlPool {
 
   private execute(text: string, values: unknown[]): SqlResult {
     if (this.profile === undefined) return this.run(text, values);
+    const stack = captureStack();
     const startedAt = performance.now();
     const result = this.run(text, values);
-    this.profile.record(text, startedAt, result.rowCount ?? 0);
+    this.profile.record(text, startedAt, result.rowCount ?? 0, stack);
     return result;
   }
 

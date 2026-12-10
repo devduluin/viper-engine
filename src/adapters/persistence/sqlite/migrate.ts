@@ -1,5 +1,5 @@
 import { API_SPIKE_SCHEMA } from './api-schema.js';
-import { APPROVAL_SPIKE_SCHEMA } from './approval-schema.js';
+import { APPROVAL_SPIKE_SCHEMA, APPROVALS_BY_RUN_SCHEMA } from './approval-schema.js';
 import { IDEMPOTENCY_SPIKE_SCHEMA } from './idempotency-schema.js';
 import { JOURNAL_SPIKE_SCHEMA } from './journal-schema.js';
 import { MESSAGE_SPIKE_SCHEMA } from './message-schema.js';
@@ -21,6 +21,7 @@ const MIGRATIONS = Object.freeze([
   defineMigration(4, 'agent_runs', AGENT_RUNS_SCHEMA),
   defineMigration(5, 'agent_settlement', AGENT_SETTLEMENT_SCHEMA),
   defineMigration(6, 'agent_park_guard', AGENT_PARK_GUARD_SCHEMA),
+  defineMigration(7, 'approvals_by_run', APPROVALS_BY_RUN_SCHEMA),
 ]);
 
 export function migrateSqlitePrototype(pool: SqlitePool): Promise<MigrationReport> {
