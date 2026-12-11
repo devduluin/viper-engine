@@ -35,11 +35,13 @@ export const RUN_PATHS = {
   },
   '/api/v1/runs/{runId}/events': {
     get: { operationId: 'streamRunEvents', summary: 'Scoped replay; reconnect never starts execution',
-      parameters: [pathId('runId'), parameter('cursor', 'query', cursor), parameter('Last-Event-ID', 'header', cursor)],
+      parameters: [pathId('runId'), parameter('cursor', 'query', cursor), parameter('Last-Event-ID', 'header', cursor),
+        parameter('X-Viper-Run-Progress', 'header', { const: '1' })],
       responses: {
         200: { description: 'SSE; durable frame id is an opaque cursor; heartbeat is a comment',
           content: { 'text/event-stream': { schema: { type: 'string' },
             'x-durable-event-schema': apiRef('DurableEvent'), 'x-ephemeral-event-schema': apiRef('MessageDelta'),
+            'x-opt-in-progress-schema': apiRef('RunProgress'),
           } },
         },
         410: jsonResponse('ErrorResponse', 'EVENT_CURSOR_EXPIRED; fetch snapshot and reconnect'),

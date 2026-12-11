@@ -15,6 +15,8 @@ import { userMemoryOptions } from './user-memory.js';
 import { SqliteMcpConnectionStore } from '../adapters/persistence/sqlite/mcp-connection-store.js';
 import { isSqlitePool } from './database-dialect.js';
 import { apiDatabase } from './api-database.js';
+import { processDeltas } from '../application/streaming/delta-bus.js';
+import { withModelProgress } from './model-progress.js';
 
 /** Concrete standalone engine. Host owns DB pool/migrations; engine owns its MCP sessions. */
 export function createViperEngine(pool: SqlPool, options: ViperEngineOptions) {
@@ -28,8 +30,9 @@ export function createViperEngine(pool: SqlPool, options: ViperEngineOptions) {
   const mcp = new PooledMcpGateway(connections, clock, requestTimeoutMs, connectTimeoutMs);
   const driver = createDurableRunDriver(pool, {
     sharedTaskTokenBudget: options.sharedTaskTokenBudget === true,
-    model: settings.model.gateway, provider: settings.model.provider, mcp, validator: new JsonSchemaToolValidator(), policy: options.policy, clock, ids,
-    resolveRunModel: options.resolveRunModel,
+    model: withModelProgress(settings.model.gateway, processDeltas, clock), provider: settings.model.provider, mcp,
+    validator: new JsonSchemaToolValidator(), policy: options.policy, clock, ids,
+    resolveRunModel: resolveStreamingModel(options.resolveRunModel, clock),
     configure: async (scope, checkpoint) => {
       const isolated = await options.isolatedTask?.(scope, checkpoint);
       if (isolated !== undefined) return { model: settings.model.model, tools: [], instructions: isolated,
@@ -57,6 +60,14 @@ export function createViperEngine(pool: SqlPool, options: ViperEngineOptions) {
   const onResult = options.clientTools?.onResult;
   const stopObserving = onResult === undefined ? () => undefined : processClientTools.observe(onResult);
   return engineLifecycle(driver, async () => { stopObserving(); await connections.closeAll(); });
+}
+
+function resolveStreamingModel(resolve: ViperEngineOptions['resolveRunModel'], clock: { now(): number }): ViperEngineOptions['resolveRunModel'] {
+  if (resolve === undefined) return undefined;
+  return async (...args) => {
+    const model = await resolve(...args);
+    return { ...model, gateway: withModelProgress(model.gateway, processDeltas, clock) };
+  };
 }
 
 /** Copies only the options a host set (exactOptionalPropertyTypes: absent stays absent). */

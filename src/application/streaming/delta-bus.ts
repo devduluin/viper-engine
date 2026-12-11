@@ -28,6 +28,8 @@ export class DeltaBus {
     }
   }
 
+  hasSubscribers(runId: string): boolean { return this.listeners.has(runId); }
+
   get subscriberCount(): number {
     let count = 0;
     for (const set of this.listeners.values()) count += set.size;

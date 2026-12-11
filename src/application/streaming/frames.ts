@@ -26,5 +26,15 @@ export interface ClientToolRequestFrame {
   readonly expiresAt: number;
 }
 
-/** Any ephemeral run frame: provisional text or a client tool request. */
-export type EphemeralFrame = MessageDeltaFrame | ClientToolRequestFrame;
+export interface RunProgressFrame {
+  readonly schemaVersion: 1;
+  readonly type: 'run.progress';
+  readonly conversationId: string;
+  readonly runId: string;
+  readonly stepId: string;
+  readonly modelCallId: string;
+  readonly occurredAt: number;
+  readonly phase: 'reasoning' | 'tool_call';
+}
+
+export type EphemeralFrame = MessageDeltaFrame | ClientToolRequestFrame | RunProgressFrame;

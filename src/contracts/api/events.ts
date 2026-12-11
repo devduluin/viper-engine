@@ -39,6 +39,12 @@ export const DURABLE_EVENT_SCHEMAS = {
   'run.cancelled': event('run.cancelled', runPayload('cancelled')),
 } as const;
 
+export const EPHEMERAL_EVENT_SCHEMA_NAMES = {
+  'message.delta': 'MessageDelta',
+  'client_tool.request': 'ClientToolRequest',
+  'run.progress': 'RunProgress',
+} as const;
+
 export const EVENT_SCHEMAS = {
   DurableEvent: { oneOf: Object.values(DURABLE_EVENT_SCHEMAS) },
   // Ephemeral frames have no durable ID/sequence and cannot advance a replay cursor.
@@ -49,5 +55,9 @@ export const EVENT_SCHEMAS = {
   MessageDelta: object({ schemaVersion: literal(1), type: literal('message.delta'),
     conversationId: id, runId: id, stepId: id, modelCallId: id, messageId: id,
     occurredAt: instant, delta: { type: 'string', maxLength: 16_384 },
+  }),
+  RunProgress: object({ schemaVersion: literal(1), type: literal('run.progress'),
+    conversationId: id, runId: id, stepId: id, modelCallId: id, occurredAt: instant,
+    phase: { enum: ['reasoning', 'tool_call'] },
   }),
 } as const;

@@ -1,5 +1,6 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { TrustedScope } from '../../../contracts/identity/scope.js';
+import { EPHEMERAL_EVENT_SCHEMA_NAMES } from '../../../contracts/api/events.js';
 import { streamEvents } from '../../../application/events/stream.js';
 import { processDeltas } from '../../../application/streaming/delta-bus.js';
 import { streamRequest } from './request.js';
@@ -11,7 +12,7 @@ import type { apiValidation } from '../schema-validation.js';
 import type { EphemeralFrame } from '../../../application/streaming/delta-bus.js';
 
 function sendEphemeral(reply: FastifyReply, validator: ReturnType<typeof apiValidation>, frame: EphemeralFrame): void {
-  const schema = frame.type === 'message.delta' ? 'MessageDelta' : 'ClientToolRequest';
+  const schema = EPHEMERAL_EVENT_SCHEMA_NAMES[frame.type];
   reply.raw.write(`event: ${frame.type}\ndata: ${JSON.stringify(validator.response(schema, frame))}\n\n`);
 }
 
@@ -20,14 +21,15 @@ function canWriteDelta(reply: FastifyReply, signal: AbortSignal, maxBufferedByte
 }
 
 function subscribeLiveDeltas(
-  runId: string, reply: FastifyReply, validator: ReturnType<typeof apiValidation>, signal: AbortSignal, maxBufferedBytes: number,
+  input: ReturnType<typeof streamRequest>, reply: FastifyReply, validator: ReturnType<typeof apiValidation>, signal: AbortSignal, maxBufferedBytes: number,
 ) {
   const queued: EphemeralFrame[] = [];
   let ready = false;
   const emit = (frame: EphemeralFrame) => {
     if (canWriteDelta(reply, signal, maxBufferedBytes)) sendEphemeral(reply, validator, frame);
   };
-  const unsubscribe = processDeltas.subscribe(runId, (frame) => {
+  const unsubscribe = processDeltas.subscribe(input.runId, (frame) => {
+    if (frame.type === 'run.progress' && !input.progress) return;
     if (!ready) { if (queued.length < 64 && !signal.aborted) queued.push(frame); return; }
     emit(frame);
   });
@@ -45,7 +47,7 @@ export async function handleEventStream(request: FastifyRequest, reply: FastifyR
   const input = streamRequest(request); const controller = new AbortController();
   const release = sessions.acquire(scope, controller, () => reply.raw.destroy());
   const disconnected = () => controller.abort(); reply.raw.on('close', disconnected);
-  const live = subscribeLiveDeltas(input.runId, reply, validator, controller.signal, config.options.maxBufferedBytes);
+  const live = subscribeLiveDeltas(input, reply, validator, controller.signal, config.options.maxBufferedBytes);
   try {
     const first = await config.replay.open(scope, input.runId, input.cursor);
     if (controller.signal.aborted) return;

@@ -1,6 +1,6 @@
 import type { ClientEvent, ClientRead } from '../../contracts/client/ports.js';
 import { EngineClientFailure } from '../../contracts/client/failure.js';
-import { DURABLE_EVENT_SCHEMAS } from '../../contracts/api/events.js';
+import { DURABLE_EVENT_SCHEMAS, EPHEMERAL_EVENT_SCHEMA_NAMES } from '../../contracts/api/events.js';
 import { withDeadline } from '../../shared/async/deadline.js';
 import type { RawSseFrame } from './sse-parser.js';
 import type { ClientTransport } from './transport.js';
@@ -8,8 +8,8 @@ import { transportFailure } from './transport.js';
 import { streamFrames } from './stream-reader.js';
 import { utf8Bytes } from './body.js';
 
-function decodeEphemeral(transport: ClientTransport, frame: RawSseFrame, data: unknown, runId: string): undefined {
-  const schema = frame.type === 'message.delta' ? 'MessageDelta' : 'ClientToolRequest';
+function decodeEphemeral(transport: ClientTransport, frame: RawSseFrame, data: unknown, runId: string,
+  schema: typeof EPHEMERAL_EVENT_SCHEMA_NAMES[keyof typeof EPHEMERAL_EVENT_SCHEMA_NAMES]): undefined {
   const ephemeral = transport.codec.response(schema, data);
   if (frame.id !== undefined || ephemeral['runId'] !== runId) throw new EngineClientFailure('INVALID_RESPONSE');
   return undefined; // Ephemeral frames cannot acknowledge replay.
@@ -19,8 +19,8 @@ function decode(transport: ClientTransport, frame: RawSseFrame, runId: string): 
   if (utf8Bytes(frame.data) > transport.eventBytes) throw new EngineClientFailure('PAYLOAD_TOO_LARGE');
   let data: unknown;
   try { data = JSON.parse(frame.data); } catch { throw new EngineClientFailure('INVALID_RESPONSE'); }
-  if (frame.type === 'message.delta' || frame.type === 'client_tool.request') {
-    return decodeEphemeral(transport, frame, data, runId);
+  if (frame.type !== undefined && Object.hasOwn(EPHEMERAL_EVENT_SCHEMA_NAMES, frame.type)) {
+    return decodeEphemeral(transport, frame, data, runId, EPHEMERAL_EVENT_SCHEMA_NAMES[frame.type as keyof typeof EPHEMERAL_EVENT_SCHEMA_NAMES]);
   }
   if (frame.type === undefined || !Object.hasOwn(DURABLE_EVENT_SCHEMAS, frame.type)) throw new EngineClientFailure('UNSUPPORTED_EVENT');
   const event = transport.codec.response('DurableEvent', data);

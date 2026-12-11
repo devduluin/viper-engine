@@ -11,7 +11,7 @@ import type { JsonObject } from '../../contracts/messages/json.js';
 export interface Responses {
   ConversationSnapshot: ConversationView; Capabilities: CapabilitiesView; RunAccepted: RunAcceptedView;
   RunSnapshot: RunSnapshotView; ApprovalView: ApprovalView; ConnectionView: ConnectionView;
-  ConnectionPage: ConnectionPageView; ConversationPage: ConversationPageView; ConversationDeleted: ConversationDeletedView; DurableEvent: DurableEventView; MessageDelta: JsonObject; ClientToolRequest: JsonObject; ErrorResponse: ClientErrorView;
+  ConnectionPage: ConnectionPageView; ConversationPage: ConversationPageView; ConversationDeleted: ConversationDeletedView; DurableEvent: DurableEventView; MessageDelta: JsonObject; ClientToolRequest: JsonObject; RunProgress: JsonObject; ErrorResponse: ClientErrorView;
 }
 export class ClientCodec {
   private readonly requests = new Ajv2020({ strict: true, logger: false });
