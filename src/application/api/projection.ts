@@ -55,7 +55,9 @@ function failureReport(cp: RunCheckpoint): JsonObject {
 
 function contextReport(cp: RunCheckpoint): JsonObject {
   const context = cp.execution?.state['contextCheckpoint'];
-  return context === undefined ? {} : { context: parseJsonObject(parseContextCheckpoint(context).report) };
+  if (context === undefined) return {};
+  const { toolRecall: _telemetry, ...report } = parseContextCheckpoint(context).report;
+  return { context: parseJsonObject(report) };
 }
 
 function finalMessage(cp: RunCheckpoint, last: Message | undefined) {
