@@ -1,6 +1,7 @@
 import { parseJsonObject } from '../messages/json.js';
 import { parseId } from '../identity/ids.js';
 import type { ContextCheckpoint, ContextReport, IntraTurnCompaction } from './checkpoint.js';
+import { TOOL_RECALL_REASONS } from './checkpoint.js';
 
 function integer(value: unknown): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error('Invalid context counter'); return value;
@@ -8,8 +9,12 @@ function integer(value: unknown): number {
 function report(value: unknown): ContextReport {
   const row = parseJsonObject(value);
   if (row['approximate'] !== true || row['excludesProviderFraming'] !== true || typeof row['hasUnpricedMedia'] !== 'boolean') throw new Error('Invalid context estimate');
+  const recall = row['toolRecall'] === undefined ? undefined : parseJsonObject(row['toolRecall']);
+  const reason = TOOL_RECALL_REASONS.find(item => item === recall?.['reason']);
+  if (recall !== undefined && reason === undefined) throw new Error('Invalid tool recall reason');
   return { inputMessages: integer(row['inputMessages']), selectedMessages: integer(row['selectedMessages']), omittedMessages: integer(row['omittedMessages']),
     beforeTokens: integer(row['beforeTokens']), afterTokens: integer(row['afterTokens']), inputBytes: integer(row['inputBytes']),
+    ...(recall === undefined || reason === undefined ? {} : { toolRecall: Object.freeze({ reason, targetTokens: integer(recall['targetTokens']) }) }),
     approximate: true, excludesProviderFraming: true, hasUnpricedMedia: row['hasUnpricedMedia'] };
 }
 export function parseContextCheckpoint(value: unknown): ContextCheckpoint {

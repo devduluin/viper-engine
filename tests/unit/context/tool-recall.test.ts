@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { prepareContext } from '../../../src/agent/context/prepare.js';
 import { toolRecallProjection } from '../../../src/agent/context/tool-recall.js';
 import { resolveContextBudget } from '../../../src/contracts/context/budget.js';
+import { parseContextCheckpoint } from '../../../src/contracts/context/parse-checkpoint.js';
 import { parseMessage } from '../../../src/contracts/messages/parse-message.js';
 import type { Message, ToolResultMessage } from '../../../src/contracts/messages/message.js';
 import type { JsonObject } from '../../../src/contracts/messages/json.js';
@@ -97,12 +98,15 @@ test('the tighter target applies to matching JSON evidence while other requests 
     assistant('reviewed', 'Recorded.')];
   const prepare = (text: string) => prepareContext(contextInput([user('task', text), ...observed]), SCRIPTED_CAPABILITIES, 0, limits);
   const plain = prepare('Summarize this report.');
+  assert.deepEqual(plain.checkpoint.report.toolRecall, { reason: 'no_matching_records', targetTokens: 16_000 });
   assert.ok(plain.estimate.tokens > 6000 && plain.estimate.tokens < limits.compactAtTokens, `unmatched estimate was ${plain.estimate.tokens}`);
   assert.equal(plain.checkpoint.intraTurn, undefined);
   assert.equal(evidence(plain.request.messages), undefined);
   const partial = prepare('Get byte count record R117 and line count record R301.');
+  assert.deepEqual(partial.checkpoint.report.toolRecall, { reason: 'incomplete_records', targetTokens: 16_000 });
   assert.equal(partial.checkpoint.intraTurn, undefined);
   const matched = prepare('Get byte count record R117.');
+  assert.deepEqual(parseContextCheckpoint(matched.checkpoint).report.toolRecall, { reason: 'matched_records', targetTokens: 6_000 });
   assert.ok(matched.estimate.tokens < limits.toolRecallCompactAtTokens);
   assert.deepEqual(evidence(matched.request.messages)?.records, [
     { sourceMessageId: 'record', record: 'r117', field: 'byte_count', value: 662 },

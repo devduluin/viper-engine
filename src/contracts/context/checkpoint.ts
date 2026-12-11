@@ -1,6 +1,11 @@
 import type { ConversationId, RunId, MessageId } from '../identity/ids.js';
 
 export type IntraTurnCompaction = readonly [MessageId, 'summary' | 'header'];
+export const TOOL_RECALL_REASONS = ['matched_records', 'incomplete_records', 'no_matching_records', 'target_already_lower'] as const;
+export interface ToolRecallReport {
+  readonly reason: typeof TOOL_RECALL_REASONS[number];
+  readonly targetTokens: number;
+}
 
 /** A bounded view of immutable history, never a replacement for execution/approval evidence. */
 export interface ContextCheckpoint {
@@ -15,4 +20,5 @@ export interface ContextReport {
   readonly inputMessages: number; readonly selectedMessages: number; readonly omittedMessages: number;
   readonly beforeTokens: number; readonly afterTokens: number; readonly inputBytes: number;
   readonly approximate: true; readonly hasUnpricedMedia: boolean; readonly excludesProviderFraming: true;
+  readonly toolRecall?: ToolRecallReport;
 }

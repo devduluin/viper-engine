@@ -1,6 +1,6 @@
 import type { ContextBudget } from '../../contracts/context/budget.js';
 import { resolveContextBudget } from '../../contracts/context/budget.js';
-import type { ContextCheckpoint } from '../../contracts/context/checkpoint.js';
+import type { ContextCheckpoint, ToolRecallReport } from '../../contracts/context/checkpoint.js';
 import type { Message, ContextMessage } from '../../contracts/messages/message.js';
 import type { MessageId } from '../../contracts/identity/ids.js';
 import type { ModelCapabilities, ModelRequest } from '../../contracts/models/gateway.js';
@@ -185,9 +185,14 @@ function chooseSelection(input: ContextInput, full: ModelRequest, budget: Contex
     ? compactColdHistory(input.history.messages, selected, preserve, budget, proactive, fit) : selected;
 }
 
-function recallBudget(budget: ContextBudget, matchingRecords: boolean): ContextBudget {
-  const target = budget.toolRecallCompactAtTokens;
-  return matchingRecords && target !== undefined ? { ...budget, compactAtTokens: target } : budget;
+function recallBudget(budget: ContextBudget, recall: ReturnType<typeof toolRecallProjection>): { budget: ContextBudget; report?: ToolRecallReport } {
+  const targetTokens = budget.toolRecallCompactAtTokens;
+  if (targetTokens === undefined) return { budget };
+  const base = budget.compactAtTokens ?? budget.windowTokens;
+  const reason = targetTokens >= base ? 'target_already_lower' : recall === undefined ? 'no_matching_records'
+    : recall.complete ? 'matched_records' : 'incomplete_records';
+  if (reason === 'matched_records') return { budget: { ...budget, compactAtTokens: targetTokens }, report: { reason, targetTokens } };
+  return { budget, report: { reason, targetTokens: base } };
 }
 
 /** Recency-first complete turns. Canonical history/ledger are never edited or replaced. */
@@ -198,7 +203,8 @@ export function prepareContext(input: ContextInput, capabilities: ModelCapabilit
   const recall = budget.toolRecallBytes === undefined ? undefined : toolRecallProjection(input.history.messages, budget.toolRecallBytes);
   const { project, fit } = projectedFit(projection, capabilities.contentTypes, recall);
   const preserve = anchor(input, previous, start);
-  const selected = chooseSelection(input, full.request, recallBudget(budget, recall?.complete === true), preserve, fit, previous, preserveWarmPrefix);
+  const effective = recallBudget(budget, recall);
+  const selected = chooseSelection(input, full.request, effective.budget, preserve, fit, previous, preserveWarmPrefix);
   const request = Object.freeze(project(selected.request));
   const estimate = estimateContextText(request);
   const intraTurn = intraTurnPlan(selected.request.messages, input.history.messages);
@@ -207,6 +213,7 @@ export function prepareContext(input: ContextInput, capabilities: ModelCapabilit
     ...(intraTurn.length === 0 ? {} : { intraTurn }),
     report: Object.freeze({ inputMessages: full.request.messages.length, selectedMessages: request.messages.length, omittedMessages: selected.covered,
       beforeTokens: full.estimate.tokens, afterTokens: estimate.tokens, inputBytes: bytes(request), approximate: true,
-      hasUnpricedMedia: estimate.hasUnpricedMedia, excludesProviderFraming: true }) });
+      hasUnpricedMedia: estimate.hasUnpricedMedia, excludesProviderFraming: true,
+      ...(effective.report === undefined ? {} : { toolRecall: Object.freeze(effective.report) }) }) });
   return { request, estimate, checkpoint };
 }
