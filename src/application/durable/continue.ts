@@ -1,4 +1,4 @@
-import { appendSteering, driveAgentLoop, handleRuntimeDecision, snapshotLoopResult } from '../../agent/runtime/run-loop.js';
+import { appendSteering, driveAgentLoop, handleRuntimeDecision, snapshotLoopResult, withLimitNotice } from '../../agent/runtime/run-loop.js';
 import { finalAnswerStop } from '../../agent/runtime/outcome.js';
 import { BudgetExceeded } from '../../agent/policies/limits.js';
 import { RunInterrupted } from '../../agent/policies/control.js';
@@ -23,15 +23,23 @@ export async function continueRun(session: DurableSession) {
       context.budget.correction(batchReports(session));
       session.state.phase = 'model'; await session.commit();
     }
-    const first = await resumeBatch(session);
-    if (first !== undefined) return stop(session, first);
-    await materializeAmendments(session);
-    const amended = await resumeBatch(session);
-    return amended === undefined ? finishOrDrive(session) : stop(session, amended);
+    const resumed = await resumeStoredCalls(session, pending.length > 0);
+    return resumed === undefined ? finishOrDrive(session) : stop(session, resumed);
   } catch (error) {
-    if (error instanceof BudgetExceeded || error instanceof RunInterrupted) return stop(session, guardedStop(error.reason, context.state.reports));
+    if (error instanceof BudgetExceeded) return stop(session, await withLimitNotice(context, guardedStop(error.reason, context.state.reports)));
+    if (error instanceof RunInterrupted) return stop(session, guardedStop(error.reason, context.state.reports));
     throw error;
   }
+}
+
+async function resumeStoredCalls(session: DurableSession, hasPendingCalls: boolean) {
+  // An amendment can follow its old batch only after all remaining siblings have settled.
+  if (hasPendingCalls) {
+    const stopped = await resumeBatch(session);
+    if (stopped !== undefined) return stopped;
+  }
+  await materializeAmendments(session);
+  return resumeBatch(session);
 }
 
 async function resumeBatch(session: DurableSession): Promise<RunStop | undefined> {

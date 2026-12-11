@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { SqlPool } from '../../src/adapters/persistence/postgres/sql-client.js';
 import { startEngineHost } from '../../src/bootstrap/operations/host.js';
-import type { ModelGateway, ModelRequest } from '../../src/contracts/models/gateway.js';
+import type { ModelCallOptions, ModelGateway, ModelRequest } from '../../src/contracts/models/gateway.js';
 import { parseJsonObject } from '../../src/contracts/messages/json.js';
 import { SCRIPTED_CAPABILITIES } from '../support/agent/scripted-model.js';
 import { callsOf, executeAll, finalText } from '../unit/runtime/harness.js';
@@ -14,14 +14,16 @@ import { clock } from './postgres/durable-fixtures.js';
  * then (after the database woke it with both reports) summarizes them.
  */
 class TeamModel implements ModelGateway {
+  constructor(private readonly parkChildren = false) {}
   readonly capabilities = SCRIPTED_CAPABILITIES;
   readonly seen: string[] = [];
   /** Whether each request offered viper_ask_user, by role: sub-agents must never be able to stop for the user. */
   readonly askOffered: { child: boolean[]; parent: boolean[] } = { child: [], parent: [] };
-  async generate(request: ModelRequest) {
+  async generate(request: ModelRequest, options?: ModelCallOptions) {
     const text = JSON.stringify(request);
     const offered = request.tools.some(tool => tool.name === 'viper_ask_user');
     if (text.includes('You are a sub-agent')) {
+      if (this.parkChildren) await delay(30000, undefined, { signal: options?.signal });
       this.askOffered.child.push(offered);
       this.seen.push('child');
       return finalText(text.includes('count the files') ? 'report: 7 files' : 'report: tests pass');
@@ -66,20 +68,34 @@ async function json(address: string, url: string, body?: unknown) {
   return { ...parseJsonObject(view) };
 }
 
-/** Spawn two, park, wake, summarize: runs against a migrated pool of either driver. */
-export async function teamCase(pool: SqlPool, concurrency = 4) {
-  const model = new TeamModel();
-  const host = await startEngineHost(pool, options(model, concurrency));
+async function waitForTeamStatus(address: string, run: string, statuses: readonly string[]) {
+  let status = '';
+  for (let attempts = 0; attempts < 200; attempts++) {
+    status = String((await json(address, `/api/v1/runs/${run}`))['status']);
+    if (statuses.includes(status)) return status;
+    await delay(25);
+  }
+  return status;
+}
+
+/** Spawn two, park, wake and summarize on either driver, optionally replacing the host while parked. */
+export async function teamCase(pool: SqlPool, concurrency = 4, restart = false) {
+  const initial = new TeamModel(restart);
+  let model = initial;
+  let host = await startEngineHost(pool, options(initial, restart ? 1 : concurrency));
   try {
       const conversation = String((await json(host.address, '/api/v1/conversations', { title: 'Team' }))['conversationId']);
       const run = String((await json(host.address, `/api/v1/conversations/${conversation}/runs`, { input: { content: [{ type: 'text', text: 'Check the repo' }] } }))['runId']);
-      let status = '';
-      for (let i = 0; i < 200 && status !== 'completed' && status !== 'failed'; i += 1) {
-        status = String((await json(host.address, `/api/v1/runs/${run}`))['status']);
-        await delay(25);
+      if (restart) {
+        assert.equal(await waitForTeamStatus(host.address, run, ['waiting_for_agents', 'failed']), 'waiting_for_agents');
+        await host.close();
+        model = new TeamModel();
+        host = await startEngineHost(pool, options(model, concurrency));
       }
+      const status = await waitForTeamStatus(host.address, run, ['completed', 'failed']);
       assert.equal(status, 'completed', `parent ended ${status}; model saw ${model.seen.join(',')}`);
-      assert.deepEqual(model.seen.filter(step => step !== 'child'), ['parent-spawn', 'parent-final']);
+      const seen = restart ? [...initial.seen, ...model.seen] : model.seen;
+      assert.deepEqual(seen.filter(step => step !== 'child'), ['parent-spawn', 'parent-final']);
       assert.equal(model.seen.filter(step => step === 'child').length, 2);
       assert.deepEqual(model.askOffered.child, [false, false], 'sub-agents are never offered viper_ask_user');
       assert.ok(model.askOffered.parent.every(Boolean), 'the parent run is');

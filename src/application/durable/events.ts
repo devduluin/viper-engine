@@ -17,7 +17,8 @@ export async function persistEvent(session: DurableSession, event: RuntimeEvent)
     await withDeadline(async () => session.deps.onEvent?.(event), {
       operationName: 'durable observer', timeoutMs: Math.max(0, session.state.deadlineAt - session.deps.clock.now()), signal: session.guard.controller.signal,
     });
-    if (event.type !== 'run_stopped') await session.guard.refresh();
+    // A slow observer can race cancellation before the two events that admit external work.
+    if (event.type === 'model_call_started' || event.type === 'tool_call_dispatching') await session.guard.refresh();
   }
 }
 

@@ -54,7 +54,7 @@ async function guardedStep(context: StepContext): Promise<RunStop | undefined> {
 }
 
 /** A limit ends the run with an explanation and a way to continue (see recovery.ts), not a bare failure. */
-async function withLimitNotice(context: StepContext, stop: RunStop): Promise<RunStop> {
+export async function withLimitNotice(context: StepContext, stop: RunStop): Promise<RunStop> {
   const notice = limitNotice(context, stop.reason);
   if (notice !== undefined) await appendRuntimeMessages(context, [notice]);
   const closingLimit = stop.reason === 'token_limit' || (stop.reason === 'step_limit' && context.budget.limits.reserveFinalStep);

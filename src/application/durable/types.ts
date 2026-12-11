@@ -30,7 +30,7 @@ export interface DurableDriverDependencies extends RunLoopDependencies {
    */
   readonly contextForModel?: (model: { readonly provider?: string; readonly model: string }) => Partial<import('../../contracts/context/budget.js').ContextBudget> | undefined;
   /** Sub-agents (PLAN-SUBAGENTS): absent = off. */
-  readonly subAgents?: import('./agents.js').SubAgentOptions;
+  readonly subAgents?: import('../../contracts/api/sub-agents.js').SubAgentOptions;
   /** Optional process-local cancellation subscription so active runs abort without waiting for the next heartbeat. */
   readonly subscribeCancel?: (runId: RunClaim['runId'], listener: () => void) => () => void;
 }

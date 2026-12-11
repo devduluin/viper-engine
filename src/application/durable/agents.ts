@@ -3,6 +3,7 @@ import type { SubAgentOptions } from '../../contracts/api/sub-agents.js';
 import { parseId } from '../../contracts/identity/ids.js';
 import type { RunId } from '../../contracts/identity/ids.js';
 import type { IdGenerator } from '../../contracts/identity/ports.js';
+import type { LeaseToken } from '../../contracts/state/leases.js';
 import type { TrustedScope } from '../../contracts/identity/scope.js';
 import { parseMessage } from '../../contracts/messages/parse-message.js';
 import type { Message } from '../../contracts/messages/message.js';
@@ -14,37 +15,60 @@ import { requireState } from '../../contracts/api/failure.js';
 import { AgentError } from '../../agent/runtime/agent-port.js';
 import type { AgentPort, AgentReport, AgentTier, AgentView } from '../../agent/runtime/agent-port.js';
 import type { RuntimeTool } from '../../agent/execution/tool-catalog.js';
+import { JournalError } from './session.js';
 
 /** Options with the profiles of this delivery resolved. */
 type ResolvedOptions = SubAgentOptions & { readonly profiles: readonly AgentProfile[] };
 interface Binding { readonly options: ResolvedOptions; readonly scope: TrustedScope; readonly run: RunLineage;
-  readonly ids: IdGenerator; readonly now: () => number }
+  readonly ids: IdGenerator; readonly now: () => number; readonly lease?: LeaseToken }
+
+function agentView(child: AgentChildRecord): AgentView {
+  return { id: child.runId, key: child.spawnKey, profile: child.profile, status: child.status };
+}
+
+async function agentReports(stores: ApiStores, binding: Binding, children: readonly AgentChildRecord[]): Promise<readonly AgentReport[]> {
+  const reports: AgentReport[] = [];
+  for (const child of children) {
+    if (!isTerminalRunStatus(child.status)) continue;
+    const report = await stores.agents.finalText(binding.scope, child, binding.options.reportBytes ?? 16384);
+    reports.push({ ...agentView(child), report, ...await stores.agents.usage(binding.scope, child) });
+  }
+  return reports;
+}
+
+function wantedChildren(children: readonly AgentChildRecord[], names: readonly string[]) {
+  const selected = new Set<RunId>();
+  for (const name of new Set(names)) {
+    const child = children.find(item => item.runId === name) ?? children.find(item => item.spawnKey === name);
+    if (child === undefined) throw new AgentError('AGENT_NOT_FOUND', 'Only sub-agents of this run can be awaited.');
+    selected.add(child.runId);
+  }
+  return children.filter(child => selected.has(child.runId));
+}
 
 export function createAgentPort(binding: Binding): AgentPort {
   const { options, scope, run } = binding;
-  const tx = <T>(work: (stores: ApiStores) => Promise<T>) => options.database.transaction(work);
-  const view = (child: AgentChildRecord): AgentView => ({ id: child.runId, key: child.spawnKey, profile: child.profile, status: child.status });
-  const reports = async (stores: ApiStores, children: readonly AgentChildRecord[]) => Promise.all(children.map(async (child): Promise<AgentReport> => ({
-    ...view(child), report: await stores.agents.finalText(scope, child, options.reportBytes ?? 16384),
-    ...await stores.agents.usage(scope, child) })));
+  const tx = <T>(work: (stores: ApiStores) => Promise<T>) => options.database.transaction(async stores => {
+    const locked = await stores.agents.lockParent(scope, run.runId, binding.lease, binding.now());
+    if (!locked.ok) throw new JournalError(locked.error.code);
+    return work(stores);
+  });
   return {
     profiles: options.profiles.map(profile => ({ name: profile.name, description: profile.description })),
-    spawn: input => tx(stores => spawn(binding, stores, input)).then(view),
-    status: () => tx(stores => stores.agents.children(scope, run.runId)).then(children => children.map(view)),
+    spawn: input => tx(stores => spawn(binding, stores, input)).then(agentView),
+    status: () => options.database.snapshot(stores => stores.agents.children(scope, run.runId)).then(children => children.map(agentView)),
     wait: agents => tx(async stores => {
       const children = await stores.agents.children(scope, run.runId);
-      const wanted = agents === 'all' ? children : children.filter(child => named(child, agents));
-      if (agents !== 'all' && wanted.length !== agents.length) throw new AgentError('AGENT_NOT_FOUND', 'Only sub-agents of this run can be awaited.');
+      const wanted = agents === 'all' ? children : wantedChildren(children, agents);
       const open = await stores.agents.awaitChildren(scope, run.runId, wanted.map(child => ({ linkId: binding.ids.next('run_link'), childRunId: child.runId })), binding.now());
-      return { settled: await reports(stores, wanted.filter(child => isTerminalRunStatus(child.status))), open };
+      return { settled: await agentReports(stores, binding, wanted), open };
     }),
     cancel: agents => tx(async stores => {
       const children = (await stores.agents.children(scope, run.runId)).filter(child => named(child, agents));
       for (const child of children) requireState(await stores.runs.requestCancellation(scope, child.runId, binding.now(), []));
-      return children.map(view);
+      return children.map(agentView);
     }),
-    awaitedReports: () => tx(async stores => reports(stores, (await stores.agents.children(scope, run.runId))
-      .filter(child => isTerminalRunStatus(child.status)))),
+    awaitedReports: () => options.database.snapshot(async stores => agentReports(stores, binding, await stores.agents.awaitedChildren(scope, run.runId))),
   };
 }
 
@@ -112,7 +136,7 @@ export async function runLineage(options: SubAgentOptions, scope: TrustedScope, 
 /** Per delivery: shape a child's plan by its profile and offer sub-agent tools while the depth allows it. */
 export async function subAgentWiring<T extends { readonly tools: readonly RuntimeTool[]; readonly instructions?: readonly Message[] }>(
   options: SubAgentOptions | undefined, context: { readonly scope: TrustedScope; readonly runId: RunId; readonly ids: IdGenerator;
-    readonly now: () => number; readonly cancelled: boolean }, plan: T): Promise<{ readonly plan: T; readonly agents?: AgentPort; readonly child?: boolean }> {
+    readonly now: () => number; readonly cancelled: boolean; readonly lease?: LeaseToken }, plan: T): Promise<{ readonly plan: T; readonly agents?: AgentPort; readonly child?: boolean }> {
   if (options === undefined || context.cancelled) return { plan };
   const resolved: ResolvedOptions = { ...options, profiles: typeof options.profiles === 'function' ? options.profiles() : options.profiles };
   const run = await runLineage(options, context.scope, context.runId);
@@ -121,5 +145,5 @@ export async function subAgentWiring<T extends { readonly tools: readonly Runtim
   // A sub-agent never asks the user: nobody would answer and the parent would wait forever (it reports a needed decision instead).
   const child = run.depth > 0;
   if (run.delegationDisabled === true || run.depth >= (options.maxDepth ?? 1)) return { plan: shaped, child };
-  return { plan: shaped, child, agents: createAgentPort({ options: resolved, scope: context.scope, run, ids: context.ids, now: context.now }) };
+  return { plan: shaped, child, agents: createAgentPort({ options: resolved, run, ...context }) };
 }

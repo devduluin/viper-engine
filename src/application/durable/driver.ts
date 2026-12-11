@@ -84,7 +84,7 @@ export class DurableRunDriver {
     const delivery = await deliveryPlan(this.deps, scope, loaded.value, guard);
     const isolated = 'isolatedText' in delivery && delivery.isolatedText === true;
     const wiring = await subAgentWiring(isolated ? undefined : this.deps.subAgents, { scope, runId: claim.runId, ids: this.deps.ids,
-      now: () => this.deps.clock.now(), cancelled: guard.cancelled }, delivery);
+      now: () => this.deps.clock.now(), cancelled: guard.cancelled, lease: claim.lease }, delivery);
     const plan = wiring.plan;
     if (loaded.value.execution === undefined && loaded.value.toolCalls.length > 0) throw new Error('Execution requires a managed checkpoint');
     const state = deliveryState(loaded.value, plan, this.deps.clock.now());
