@@ -39,6 +39,7 @@ export type { ViperEngineOptions } from './bootstrap/engine-types.js';
 export { parseConfiguredModelConfig, createConfiguredModelBinding } from './bootstrap/configured-model.js';
 export { runEffortFromDatabase } from './bootstrap/model.js';
 export type { RunEffortLookup } from './bootstrap/model.js';
+export type { AnthropicToolSearchOptions, AnthropicToolSearchReplay } from './bootstrap/configured-model.js';
 export { createModelTitler } from './bootstrap/conversation-titles.js';
 export type { ClientToolRecord } from './bootstrap/engine-types.js';
 export type { EngineModel, ConfiguredModel } from './bootstrap/configured-model.js';

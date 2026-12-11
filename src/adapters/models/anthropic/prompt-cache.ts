@@ -1,4 +1,4 @@
-import type { BetaCacheControlEphemeral, BetaMessageParam, BetaTextBlockParam, BetaTool } from '@anthropic-ai/sdk/resources/beta/messages/messages';
+import type { BetaCacheControlEphemeral, BetaMessageParam, BetaTextBlockParam, BetaToolUnion } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 
 /** Prompt caching (X02). Absent = off: the request is byte-identical to the uncached form. */
 export interface PromptCacheSettings {
@@ -6,9 +6,9 @@ export interface PromptCacheSettings {
   readonly ttl: '5m' | '1h';
 }
 
-export interface CachedPrefix {
+export interface CachedPrefix<T extends BetaToolUnion> {
   readonly system?: string | BetaTextBlockParam[];
-  readonly tools?: BetaTool[];
+  readonly tools?: T[];
   readonly cache_control?: BetaCacheControlEphemeral;
 }
 
@@ -25,10 +25,10 @@ function toolMarkerIndex(length: number, stableToolCount: number | undefined): n
   return length - 1;
 }
 
-export function cachedPrefix(
-  system: readonly string[], tools: readonly BetaTool[], cache: PromptCacheSettings | undefined, stableToolCount?: number,
-): CachedPrefix {
-  const plain: CachedPrefix = {
+export function cachedPrefix<T extends BetaToolUnion>(
+  system: readonly string[], tools: readonly T[], cache: PromptCacheSettings | undefined, stableToolCount?: number,
+): CachedPrefix<T> {
+  const plain: CachedPrefix<T> = {
     ...(system.length === 0 ? {} : { system: system.join('\n\n') }),
     ...(tools.length === 0 ? {} : { tools: [...tools] }),
   };

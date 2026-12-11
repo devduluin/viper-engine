@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { AnthropicModelGateway } from '../adapters/models/anthropic/gateway.js';
+import type { AnthropicToolSearchOptions } from '../adapters/models/anthropic/tool-search.js';
 import type { Clock } from '../contracts/identity/ports.js';
 import type { AnthropicModelConfig } from './model-config.js';
 import { isSqlitePool } from './database-dialect.js';
@@ -21,10 +22,11 @@ export const systemClock: Clock = Object.freeze({ now: () => Date.now() });
 
 /** Composition root for the model provider; the key goes straight into the SDK client. */
 export function createModelGateway(config: AnthropicModelConfig, clock: Clock = systemClock,
-  runEffort?: RunEffortLookup): AnthropicModelGateway {
+  runEffort?: RunEffortLookup, toolSearch?: AnthropicToolSearchOptions): AnthropicModelGateway {
   const client = new Anthropic({ apiKey: config.apiKey, maxRetries: config.maxRetries });
   return new AnthropicModelGateway({
     api: client.beta.messages, clock,
+    ...(toolSearch === undefined ? {} : { toolSearch }),
     // Prompt-cache diagnostics, logged only for calls that wrote a large part of the request to the cache.
     onDiagnostics: event => { if (event.cacheWriteTokens > 20_000) console.warn(JSON.stringify({ event: 'viper_anthropic_cache_write', ...event })); },
     ...(runEffort === undefined ? {} : { resolveEffort: (request: { readonly runId: string }) => runEffort(request.runId) }),

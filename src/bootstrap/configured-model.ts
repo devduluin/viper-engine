@@ -7,6 +7,9 @@ import { createOpenAIModelGateway, parseOpenAIModelConfig } from './openai-model
 import { processDeltas } from '../application/streaming/delta-bus.js';
 import { withDeltaPublishing } from './streaming-model.js';
 import type { OpenAIModelConfig } from './openai-model.js';
+import type { AnthropicToolSearchOptions } from '../adapters/models/anthropic/tool-search.js';
+export type { AnthropicToolSearchOptions } from '../adapters/models/anthropic/tool-search.js';
+export type { AnthropicToolSearchReplay } from '../adapters/models/anthropic/tool-search-replay.js';
 
 export interface EngineModel {
   readonly provider: string;
@@ -25,8 +28,9 @@ export function parseConfiguredModelConfig(env: Readonly<Record<string, string |
 }
 
 /** Resolve each run's effort for adapters that support it. */
-export function createConfiguredModelBinding(config: ConfiguredModel, clock: Clock, runEffort?: RunEffortLookup): EngineModel {
-  const gateway = config.provider === 'anthropic' ? createModelGateway(config, clock, runEffort) : createOpenAIModelGateway(config, clock, runEffort);
+export function createConfiguredModelBinding(config: ConfiguredModel, clock: Clock, runEffort?: RunEffortLookup,
+  toolSearch?: AnthropicToolSearchOptions): EngineModel {
+  const gateway = config.provider === 'anthropic' ? createModelGateway(config, clock, runEffort, toolSearch) : createOpenAIModelGateway(config, clock, runEffort);
   // Live answer text for the SSE stream of the same process (message.delta); never changes run results.
   return Object.freeze({ provider: config.provider, model: config.model, gateway: withDeltaPublishing(gateway, processDeltas, clock) });
 }

@@ -9,6 +9,9 @@ import type { AssistantReplayCache } from './replay-cache.js';
 import { createAssistantKeyLookup } from './replay-cache.js';
 import { anchorHistory, cachedPrefix } from './prompt-cache.js';
 import type { PromptCacheSettings } from './prompt-cache.js';
+import type { NativeSearchPlan } from './tool-search.js';
+import { NATIVE_TOOL_SEARCH, SEARCH_GUIDANCE } from './tool-search.js';
+import { hasNativeSearch } from './tool-search-replay.js';
 
 export type AnthropicEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
@@ -59,6 +62,11 @@ function assistantParam(message: AssistantMessage, replay?: readonly BetaContent
   return { role: 'assistant', content };
 }
 
+function assistantReplay(message: AssistantMessage, cached: readonly BetaContentBlock[] | undefined, native?: NativeSearchPlan) {
+  const safe = cached !== undefined && !hasNativeSearch(cached) ? cached : undefined;
+  return native?.replay.get(message.id) ?? safe;
+}
+
 function toolResult(message: ToolResultMessage): BetaToolResultBlockParam {
   const content = message.content.map(contentBlock);
   return {
@@ -67,9 +75,11 @@ function toolResult(message: ToolResultMessage): BetaToolResultBlockParam {
   };
 }
 
-function appendToolMessage(out: BetaMessageParam[], message: ToolResultMessage): void {
+function appendToolMessage(out: BetaMessageParam[], message: ToolResultMessage, native?: NativeSearchPlan): void {
   const last = out.at(-1);
   const result = toolResult(message);
+  const refs = native?.localResults.get(message.toolCallId);
+  if (refs !== undefined) result.content = [...refs];
   if (last?.role === 'user' && Array.isArray(last.content) && last.content.every(block => block.type === 'tool_result')) {
     last.content.push(result);
   } else {
@@ -81,7 +91,7 @@ function appendToolMessage(out: BetaMessageParam[], message: ToolResultMessage):
  * Leading system messages become the top-level system prompt. All results of one assistant turn
  * go back in a single user message, which keeps parallel tool use working.
  */
-export function toMessages(request: ModelRequest, cache: AssistantReplayCache): { system: string[]; messages: BetaMessageParam[] } {
+export function toMessages(request: ModelRequest, cache: AssistantReplayCache, native?: NativeSearchPlan): { system: string[]; messages: BetaMessageParam[] } {
   const keyFor = cache.size > 0 ? createAssistantKeyLookup(request) : undefined;
   const system: string[] = [];
   const out: BetaMessageParam[] = [];
@@ -91,9 +101,9 @@ export function toMessages(request: ModelRequest, cache: AssistantReplayCache): 
       system.push(...message.content.map(block => (block.type === 'text' ? block.text : JSON.stringify(block))));
     } else if (message.role === 'assistant') {
       const key = keyFor?.(index, message);
-      out.push(assistantParam(message, key === undefined ? undefined : cache.recall(key)));
+      out.push(assistantParam(message, assistantReplay(message, key === undefined ? undefined : cache.recall(key), native)));
     } else if (message.role === 'tool') {
-      appendToolMessage(out, message);
+      appendToolMessage(out, message, native);
     } else {
       out.push({ role: 'user', content: message.content.map(contentBlock) });
     }
@@ -120,12 +130,13 @@ function fallbackFields(model: string, settings: AnthropicRequestSettings) {
  * conversation check fails is dropped by the API instead of failing the turn.
  */
 export function toAnthropicParams(
-  request: ModelRequest, settings: AnthropicRequestSettings, cache: AssistantReplayCache,
+  request: ModelRequest, settings: AnthropicRequestSettings, cache: AssistantReplayCache, native?: NativeSearchPlan,
 ): BetaMessageStreamParams {
-  const { system, messages } = toMessages(request, cache);
+  const { system, messages } = toMessages(request, cache, native);
+  const prefix = modelPrefix(request, system, settings.promptCache, native);
   return {
     model: request.model, max_tokens: request.maxOutputTokens, messages: anchorHistory(messages, settings.promptCache),
-    ...cachedPrefix(system, request.tools.map(tool), settings.promptCache, request.stableToolCount),
+    ...prefix,
     thinking: { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } },
     output_config: {
       effort: settings.effort,
@@ -133,4 +144,12 @@ export function toAnthropicParams(
     },
     ...fallbackFields(request.model, settings),
   };
+}
+
+function modelPrefix(request: ModelRequest, system: readonly string[], cache: PromptCacheSettings | undefined, native?: NativeSearchPlan) {
+  const tools = request.tools.map(tool);
+  if (native === undefined) return cachedPrefix(system, tools, cache, request.stableToolCount);
+  const catalog = [NATIVE_TOOL_SEARCH, ...tools.map(item => native.deferred.has(item.name) ? { ...item, defer_loading: true } : item)];
+  const stable = catalog.reduce((count, item, index) => item.defer_loading === true ? count : index + 1, 0);
+  return cachedPrefix([...system, SEARCH_GUIDANCE], catalog, cache, stable);
 }

@@ -18,6 +18,8 @@ import { toAnthropicParams } from './to-request.js';
 import type { AnthropicEffort } from './to-request.js';
 import { withDeadline } from '../../../shared/async/deadline.js';
 import { assertTimerDuration } from '../../../shared/async/delay.js';
+import { planNativeSearch, type AnthropicToolSearchOptions } from './tool-search.js';
+import { saveSearchReplay } from './tool-search-replay.js';
 
 /** The slice of `client.beta.messages` this adapter uses; tests supply a recorded transport. */
 export interface AnthropicStream extends AsyncIterable<BetaRawMessageStreamEvent> {
@@ -36,6 +38,7 @@ export interface AnthropicGatewayOptions {
   /** Per-run effort (the user's choice for this run); undefined = settings.effort. */
   readonly resolveEffort?: (request: ModelRequest) => Promise<AnthropicEffort | undefined>;
   readonly replayCache?: AssistantReplayCache;
+  readonly toolSearch?: AnthropicToolSearchOptions;
   readonly requestTimeoutMs?: number;
   /** Prompt-cache diagnostics per call (which history turns carry replayed thinking, and what the provider cached). */
   readonly onDiagnostics?: (event: AnthropicCallDiagnostics) => void;
@@ -120,16 +123,34 @@ export class AnthropicModelGateway implements ModelGateway {
     const effort = await this.options.resolveEffort?.(request).catch(() => undefined);
     const settings = effort === undefined ? this.options.settings : { ...this.options.settings, effort };
     try {
-      const params = toAnthropicParams(request, settings, this.cache);
-      const { message, usage } = await this.call(params, request, options, now);
+      const native = await this.planSearch(request, options.signal);
+      options.signal?.throwIfAborted();
+      const params = toAnthropicParams(request, settings, this.cache, native);
+      const { message, usage } = await this.call(params, request, options, this.options.clock.now());
       this.report(params, request, usage);
       const result = interpretMessage(message);
       if (!result.ok) return { ok: false, error: result.error, usage };
-      this.cache.remember(assistantKey(request, decisionShape(result.decision)), message.content);
+      const assistant = decisionShape(result.decision);
+      this.cache.remember(assistantKey(request, assistant), message.content);
+      if (native !== undefined) await this.saveSearch(request, assistant, message.content);
       return { ok: true, decision: result.decision, usage };
     } catch (error) {
       return { ok: false, error: modelFailureFrom(error, options.signal), usage: UNAVAILABLE };
     }
+  }
+
+  private async planSearch(request: ModelRequest, signal?: AbortSignal) {
+    const search = this.options.toolSearch;
+    if (search === undefined) return undefined;
+    return withDeadline(() => planNativeSearch(request, search), { operationName: 'Anthropic tool search replay load',
+      timeoutMs: 750, ...(signal === undefined ? {} : { signal }) }).catch(() => undefined);
+  }
+
+  private async saveSearch(request: ModelRequest, assistant: ReturnType<typeof decisionShape>, blocks: BetaMessage['content']) {
+    const replay = this.options.toolSearch?.replay;
+    if (replay === undefined) return;
+    await withDeadline(() => saveSearchReplay(replay, request, assistant, blocks),
+      { operationName: 'Anthropic tool search replay save', timeoutMs: 750 }).catch(() => undefined);
   }
 
   private report(params: BetaMessageStreamParams, request: ModelRequest, usage: ModelUsage) {
