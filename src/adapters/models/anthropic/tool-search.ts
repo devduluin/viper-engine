@@ -3,6 +3,7 @@ import { TOOL_SEARCH_NAME } from '../../../contracts/discovery/state.js';
 import type { AssistantMessage, ToolResultMessage } from '../../../contracts/messages/message.js';
 import { parseJsonObject } from '../../../contracts/messages/json.js';
 import type { ModelRequest } from '../../../contracts/models/gateway.js';
+import { discardIncompleteSearchReplays } from './tool-search-pairs.js';
 import type { AnthropicToolSearchReplay } from './tool-search-replay.js';
 import { liveReferences, turnReplayKey, usableSearchReplay } from './tool-search-replay.js';
 
@@ -73,6 +74,16 @@ function missingDefinitions(message: AssistantMessage, deferred: ReadonlySet<str
   return (message.toolCalls ?? []).map(call => call.name).filter(name => deferred.has(name) && !loaded.has(name));
 }
 
+function pendingSearchTurn(request: ModelRequest): string | undefined {
+  if (request.messages.at(-1)?.role !== 'tool') return undefined;
+  for (let index = request.messages.length - 2; index >= 0; index--) {
+    const turn = request.messages[index];
+    if (turn?.role === 'assistant') return turn.id;
+    if (turn?.role !== 'tool') return undefined;
+  }
+  return undefined;
+}
+
 export async function planNativeSearch(request: ModelRequest, options: AnthropicToolSearchOptions | undefined): Promise<NativeSearchPlan | undefined> {
   if (options === undefined || !eligible(request)) return undefined;
   const visible = new Set(request.tools.map(tool => tool.name));
@@ -90,6 +101,7 @@ export async function planNativeSearch(request: ModelRequest, options: Anthropic
     const blocks = usableSearchReplay(stored.get(item.key), item.message, visible);
     if (blocks !== undefined) replay.set(item.message.id, blocks);
   }
+  discardIncompleteSearchReplays(replay, pendingSearchTurn(request));
   const localResults = localSearches(request, deferred);
   const rescue = recoverDefinitions(request, deferred, replay, localResults);
   if (rescue.size > 8) return undefined;

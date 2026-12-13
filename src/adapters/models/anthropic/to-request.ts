@@ -11,6 +11,7 @@ import { anchorHistory, cachedPrefix } from './prompt-cache.js';
 import type { PromptCacheSettings } from './prompt-cache.js';
 import type { NativeSearchPlan } from './tool-search.js';
 import { NATIVE_TOOL_SEARCH, SEARCH_GUIDANCE } from './tool-search.js';
+import { validSearchHistory } from './tool-search-pairs.js';
 import { hasNativeSearch } from './tool-search-replay.js';
 
 export type AnthropicEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
@@ -132,7 +133,12 @@ function fallbackFields(model: string, settings: AnthropicRequestSettings) {
 export function toAnthropicParams(
   request: ModelRequest, settings: AnthropicRequestSettings, cache: AssistantReplayCache, native?: NativeSearchPlan,
 ): BetaMessageStreamParams {
-  const { system, messages } = toMessages(request, cache, native);
+  let { system, messages } = toMessages(request, cache, native);
+  if (native !== undefined && !validSearchHistory(messages)) {
+    // Rebuild with ordinary tool results and eager definitions if the assembled wire history is inconsistent.
+    native = undefined;
+    ({ system, messages } = toMessages(request, cache));
+  }
   const prefix = modelPrefix(request, system, settings.promptCache, native);
   return {
     model: request.model, max_tokens: request.maxOutputTokens, messages: anchorHistory(messages, settings.promptCache),
