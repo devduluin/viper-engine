@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { BetaContentBlock } from '@anthropic-ai/sdk/resources/beta/messages/messages';
-import { AssistantReplayCache } from '../../../src/adapters/models/anthropic/replay-cache.js';
+import { AssistantReplayCache, assistantKey } from '../../../src/adapters/models/anthropic/replay-cache.js';
 import { planNativeSearch } from '../../../src/adapters/models/anthropic/tool-search.js';
 import { turnReplayKey } from '../../../src/adapters/models/anthropic/tool-search-replay.js';
 import { toAnthropicParams } from '../../../src/adapters/models/anthropic/to-request.js';
@@ -10,6 +10,7 @@ import { scopeFromAuthenticatedIdentity } from '../../../src/contracts/identity/
 import type { AssistantMessage, Message } from '../../../src/contracts/messages/message.js';
 import { parseMessage } from '../../../src/contracts/messages/parse-message.js';
 import type { ModelRequest } from '../../../src/contracts/models/gateway.js';
+import { replayIntraTurn } from '../../../src/agent/context/intra-turn.js';
 
 const read = 'os__read';
 const discovered = 'os__discovered';
@@ -19,7 +20,8 @@ const user = parseMessage({ role: 'user', id: 'user', content: [{ type: 'text', 
 const search = (id: string): BetaContentBlock => ({ type: 'server_tool_use', id, name: 'tool_search_tool_regex', input: { pattern: 'discovered' } });
 const found = (id: string): BetaContentBlock => ({ type: 'tool_search_tool_result', tool_use_id: id,
   content: { type: 'tool_search_tool_search_result', tool_references: [{ type: 'tool_reference', tool_name: discovered }] } });
-const clientBlock = (index: number, name: string): BetaContentBlock => ({ type: 'tool_use', id: `toolu_${index}`, name, input: {} });
+const clientBlock = (index: number, name: string): Extract<BetaContentBlock, { type: 'tool_use' }> =>
+  ({ type: 'tool_use', id: `toolu_${index}`, name, input: {} });
 
 function turn(index: number, name: string): AssistantMessage {
   const message = parseMessage({ role: 'assistant', id: `a${index}`, content: [],
@@ -74,6 +76,40 @@ test('32 turns preserve the exact split search replay and 33 restore the orphane
   assert.ok(mixed);
   assert.deepEqual([...mixed.replay], [['a3', independent]]);
   assert.equal(mixed.deferred.has(discovered), false, 'the later search cannot load an earlier client call');
+});
+
+test('restored args-only compaction preserves assistant text and drops stale thinking and both native search halves', async () => {
+  const note = { type: 'text' as const, text: 'Confirmed count: 84' };
+  const wireNote = { ...note, citations: null };
+  const args = { path: './report.txt', payload: 'data '.repeat(300) };
+  const before = history(32);
+  const first = parseMessage({ role: 'assistant', id: 'a1', content: [note],
+    toolCalls: [{ id: 'toolu_1', name: read, arguments: args }] });
+  assert.equal(first.role, 'assistant');
+  const original = { ...before, messages: [user, first, ...before.messages.slice(2)] };
+  const thinking = { type: 'thinking' as const, thinking: 'old-provider-block', signature: 'old-signature' };
+  const archived = [[1, [thinking, call, wireNote, { ...clientBlock(1, read), input: args }]], split[1]] as const;
+  const cache = new AssistantReplayCache();
+  cache.remember(assistantKey(original, first, [user]), [thinking, wireNote, { ...clientBlock(1, read), input: args }]);
+  const originalWire = wire(original, await storedPlan(original, ...archived));
+  assert.match(JSON.stringify(originalWire.messages), /old-signature/);
+  assert.match(JSON.stringify(originalWire.messages), /srvtoolu_pair/);
+
+  const serialized = JSON.stringify([[first.id, 'args_only_v1']]);
+  const entries = JSON.parse(serialized) as Parameters<typeof replayIntraTurn>[0];
+  const resumed = { ...original, messages: replayIntraTurn(entries)(original.messages) };
+  const native = await storedPlan(resumed, ...archived);
+  assert.ok(native);
+  assert.equal(native.replay.size, 0);
+  assert.equal(native.deferred.has(discovered), false);
+  const settings = { effort: 'medium' as const, fallbacks: false, promptCache: { ttl: '5m' as const } };
+  const restarted = toAnthropicParams(resumed, settings, new AssistantReplayCache(), native);
+  const warm = toAnthropicParams(resumed, settings, cache, native);
+  assert.deepEqual(warm.messages, restarted.messages);
+  const body = JSON.stringify(restarted.messages);
+  assert.match(body, /Confirmed count: 84/);
+  assert.match(body, /toolu_2.*os__discovered/);
+  assert.doesNotMatch(body, /old-signature|srvtoolu_pair|tool_search_tool_result/);
 });
 
 test('same-turn search pairs survive and only the latest client continuation can keep a pending search', async () => {

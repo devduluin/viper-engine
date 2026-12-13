@@ -2,6 +2,8 @@ import type { Message } from '../../contracts/messages/message.js';
 import type { ContextInput } from './assemble.js';
 import { createFingerprint } from '../../shared/fingerprints/fingerprint.js';
 import { parseMessage } from '../../contracts/messages/parse-message.js';
+import { anchoredExcerpt } from './summary-anchors.js';
+import { clipUtf8, evidence } from './summary-text.js';
 export type SummarySource = Pick<ContextInput, 'scope' | 'conversationId' | 'runId' | 'history'>;
 
 export function prefixDigest(input: SummarySource, prefix: readonly Message[]): string {
@@ -9,20 +11,12 @@ export function prefixDigest(input: SummarySource, prefix: readonly Message[]): 
   return createFingerprint({ scope, conversationId: input.conversationId, runId: input.runId, messages: prefix },
     { domain: 'viper.context-prefix', version: '1' });
 }
-/** UTF8 byte prefix without splitting a Unicode code point. Excerpts never fetch media references. */
-function clip(text: string, maximum: number): string {
-  let result = ''; let size = 0;
-  for (const point of text) { const bytes = new TextEncoder().encode(point).byteLength; if (size + bytes > maximum) break; result += point; size += bytes; }
-  return result;
-}
-function evidence(message: Message): string {
-  const content = message.content.map(block => block.type === 'text' ? block.text : block.type === 'json' ? JSON.stringify(block.data) : `[${block.type} omitted]`).join('\n');
-  const outcome = message.role === 'tool' ? ` outcome=${message.outcome}` : '';
-  const calls = message.role === 'assistant' ? (message.toolCalls ?? []).map(call => call.name).join(',') : '';
-  return `${message.role} id=${message.id}${outcome}${calls === '' ? '' : ` tools=${calls}`}: ${content}`;
-}
-export function prefixExcerpt(prefix: readonly Message[], maximum: number, version: 1 | 2 = 1): string {
+const clip = clipUtf8;
+/** 1: both ends; 2: adaptive sample; 3: anchors + verbatim user requests + recent outcomes (summary-anchors.ts). */
+export type SummaryVersion = 1 | 2 | 3;
+export function prefixExcerpt(prefix: readonly Message[], maximum: number, version: SummaryVersion = 1): string {
   if (prefix.length === 0) return '';
+  if (version === 3) return anchoredExcerpt(prefix, maximum);
   // A bounded sample from both ends; counts/digest identify omissions without inventing facts.
   const sample = version === 1 ? [...prefix.slice(0, 3), ...prefix.slice(Math.max(3, prefix.length - 3))] : adaptiveSample(prefix);
   const allowance = Math.floor(maximum / sample.length);
@@ -47,7 +41,7 @@ export function summaryMessage(digest: string, count: number, excerpt: string, e
     omittedMessages: count, sourceDigest: digest, excerpt }) }] });
 }
 
-export function summarizedPrefix(input: SummarySource, prefix: readonly Message[], maximum: number, version: 1 | 2 = 1) {
+export function summarizedPrefix(input: SummarySource, prefix: readonly Message[], maximum: number, version: SummaryVersion = 1) {
   const digest = prefixDigest(input, prefix); let low = 0; let high = maximum; let excerpt = '';
   while (low <= high) {
     const middle = Math.floor((low + high) / 2); const candidate = prefixExcerpt(prefix, middle, version);

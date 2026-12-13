@@ -1,9 +1,11 @@
 import type { ContextBudget } from '../../contracts/context/budget.js';
 import type { ContextCheckpoint, IntraTurnCompaction } from '../../contracts/context/checkpoint.js';
-import type { Message } from '../../contracts/messages/message.js';
+import type { AssistantMessage, Message } from '../../contracts/messages/message.js';
 import { prefixDigest, summarizedPrefix } from './summary.js';
 import type { SummarySource } from './summary.js';
 import { historyTurns } from './turns.js';
+import { assistantNoteBytes, MAX_RETAINED_NOTE_BYTES, unresolvedCallIds } from './assistant-retention.js';
+import { MAX_MICRO_FACT_BYTES, microFactBytes } from './intra-turn-render.js';
 
 /** Validate before recovery can resume any approved tool, including when history has pending calls. */
 export function assertContextCheckpoint(input: SummarySource, previous: ContextCheckpoint, budget: ContextBudget): void {
@@ -25,10 +27,28 @@ function assertSummarySource(input: SummarySource, previous: ContextCheckpoint, 
 function assertIntraTurn(history: readonly Message[], entries: readonly IntraTurnCompaction[]): void {
   if (entries.length === 0) return;
   const active = new Map(history.map(message => [message.id, message]));
+  const unresolved = unresolvedCallIds(history);
+  let retained = 0;
+  let micro = 0;
   for (const [id, mode] of entries) {
     const message = active.get(id);
-    if (message?.role === 'assistant' && mode === 'summary') continue;
-    if (message?.role === 'tool' && message.outcome !== 'unknown') continue;
-    throw new Error('Context checkpoint compacts a message outside eligible retained work');
+    retained += assertIntraTurnEntry(message, mode, unresolved);
+    if (retained > MAX_RETAINED_NOTE_BYTES) throw new Error('Invalid retained assistant notes in context checkpoint');
+    if (message && mode === 'micro_v1') micro += microFactBytes(message);
+    if (micro > MAX_MICRO_FACT_BYTES) throw new Error('Context checkpoint exceeds the micro fact byte limit');
   }
+}
+
+function assertIntraTurnEntry(message: Message | undefined, mode: IntraTurnCompaction[1], unresolved: ReadonlySet<string>): number {
+  if (message?.role === 'assistant') return assertAssistantEntry(message, mode, unresolved);
+  if (message?.role === 'tool' && mode !== 'args_only_v1' && message.outcome !== 'unknown') return 0;
+  throw new Error('Context checkpoint compacts a message outside eligible retained work');
+}
+
+function assertAssistantEntry(message: AssistantMessage, mode: IntraTurnCompaction[1], unresolved: ReadonlySet<string>): number {
+  if (message.toolCalls?.some(call => unresolved.has(call.id))) throw new Error('Context checkpoint compacts an unresolved tool proposal');
+  if (mode === 'summary') return 0;
+  const bytes = assistantNoteBytes(message);
+  if (mode === 'args_only_v1' && bytes > 0) return bytes;
+  throw new Error('Context checkpoint compacts a message outside eligible retained work');
 }

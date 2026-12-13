@@ -61,7 +61,7 @@ test('clarification preserves original current task after a new user answer is a
 
 test('invalid serialized checkpoint versions/counters/digests fail validation', () => {
   const input = contextInput(); const checkpoint = prepareContext(input, SCRIPTED_CAPABILITIES, 0, policy).checkpoint;
-  for (const invalid of [{ ...checkpoint, version: 3 }, { ...checkpoint, coveredMessages: -1 }, { ...checkpoint, sourceDigest: 'not-a-digest' },
+  for (const invalid of [{ ...checkpoint, version: 4 }, { ...checkpoint, version: 0 }, { ...checkpoint, coveredMessages: -1 }, { ...checkpoint, sourceDigest: 'not-a-digest' },
     { ...checkpoint, report: { ...checkpoint.report, approximate: false } }]) assert.throws(() => parseContextCheckpoint(invalid));
   assert.throws(() => prepareContext(input, SCRIPTED_CAPABILITIES, 0, policy, { ...checkpoint, coveredMessages: 999 }), /scope mismatch/);
 });

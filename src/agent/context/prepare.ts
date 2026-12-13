@@ -22,6 +22,7 @@ import { toolRecallProjection } from './tool-recall.js';
 interface Selection { readonly request: ModelRequest; readonly covered: number; readonly digest: string; readonly excerpt: string }
 type ProjectObservations = (messages: readonly Message[], request: ModelRequest) => readonly Message[];
 const bytes = measuredRequestBytes;
+const summaryVersion = (budget: ContextBudget): 2 | 3 => budget.historySummaryAnchors === true ? 3 : 2;
 function fits(request: ModelRequest, budget: ContextBudget): boolean {
   return bytes(request) <= budget.maxInputBytes && estimateContextText(request).tokens + request.maxOutputTokens + budget.framingReserveTokens <= budget.windowTokens;
 }
@@ -33,7 +34,7 @@ function anchor(input: ContextInput, previous?: ContextCheckpoint, start?: Messa
 }
 function candidate(input: ContextInput, full: ModelRequest, historyView: readonly Message[], covered: number, budget: ContextBudget): Selection {
   const prefix = input.history.messages.slice(0, covered);
-  const summary = summarizedPrefix(input, prefix, budget.maxSummaryBytes, 2);
+  const summary = summarizedPrefix(input, prefix, budget.maxSummaryBytes, summaryVersion(budget));
   const instructions = (input.instructions?.length ?? 0) + (input.evidence?.length ?? 0);
   const messages: readonly Message[] = withDiscoveryExchanges([...full.messages.slice(0, instructions), summary.message,
     ...historyView.slice(covered)], input.discoveryExchanges);
@@ -132,7 +133,7 @@ function compactRetained(selection: Selection, retained: readonly Message[], pro
     : compactIntraTurn(selection.request, ids, target, candidateFits, aggressive)
       ?? (aggressive ? undefined
         : compactIntraTurn(selection.request, ids, withHeadroom(budget, selection.request.maxOutputTokens, FALLBACK_PROACTIVE_HEADROOM), candidateFits, false)
-          ?? compactIntraTurn(selection.request, ids, budget, candidateFits, false));
+          ?? compactIntraTurn(selection.request, ids, budget, candidateFits, false, false));
   return request === undefined ? undefined : { ...selection, request };
 }
 
@@ -208,7 +209,7 @@ export function prepareContext(input: ContextInput, capabilities: ModelCapabilit
   const request = Object.freeze(project(selected.request));
   const estimate = estimateContextText(request);
   const intraTurn = intraTurnPlan(selected.request.messages, input.history.messages);
-  const checkpoint: ContextCheckpoint = Object.freeze({ version: 2, conversationId: input.conversationId, runId: input.runId,
+  const checkpoint: ContextCheckpoint = Object.freeze({ version: summaryVersion(budget), conversationId: input.conversationId, runId: input.runId,
     preserveFromMessageId: preserve, coveredMessages: selected.covered, sourceDigest: selected.digest, excerpt: selected.excerpt,
     ...(intraTurn.length === 0 ? {} : { intraTurn }),
     report: Object.freeze({ inputMessages: full.request.messages.length, selectedMessages: request.messages.length, omittedMessages: selected.covered,

@@ -22,6 +22,12 @@ export const MEDIA_TOKEN_ALLOWANCE = 1600;
 export const MEDIA_BYTE_ALLOWANCE = 4096;
 /** Hard ceiling per inline block (base64 characters); larger media is never sent (provider per-image maximum). */
 export const MAX_MEDIA_BYTES = 5 * 1024 * 1024;
+const originalMediaMessages = new WeakMap<Message, Message>();
+
+/** Canonical source for a view whose media may have changed with age or model capabilities. */
+export function mediaSourceMessage(message: Message): Message {
+  return originalMediaMessages.get(message) ?? message;
+}
 
 export function isMedia(block: ContentBlock): block is Extract<ContentBlock, { type: 'image' | 'audio' }> {
   return block.type === 'image' || block.type === 'audio';
@@ -68,7 +74,9 @@ export function projectMedia(messages: readonly Message[], contentTypes: readonl
       if (withinAge && inline < cap) { inline++; return block; }
       return note(block, 'older');
     }).reverse();
-    return { ...message, content } as Message;
+    const view = { ...message, content } as Message;
+    originalMediaMessages.set(view, mediaSourceMessage(message));
+    return view;
   });
   return Object.freeze(projected.reverse());
 }

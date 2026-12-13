@@ -1,6 +1,7 @@
 import type { ConversationId, RunId, MessageId } from '../identity/ids.js';
+import type { IntraTurnMode } from './retention.js';
 
-export type IntraTurnCompaction = readonly [MessageId, 'summary' | 'header'];
+export type IntraTurnCompaction = readonly [MessageId, IntraTurnMode];
 export const TOOL_RECALL_REASONS = ['matched_records', 'incomplete_records', 'no_matching_records', 'target_already_lower'] as const;
 export interface ToolRecallReport {
   readonly reason: typeof TOOL_RECALL_REASONS[number];
@@ -9,7 +10,7 @@ export interface ToolRecallReport {
 
 /** A bounded view of immutable history, never a replacement for execution/approval evidence. */
 export interface ContextCheckpoint {
-  readonly version: 1 | 2; readonly conversationId: ConversationId; readonly runId: RunId;
+  readonly version: 1 | 2 | 3; readonly conversationId: ConversationId; readonly runId: RunId;
   readonly preserveFromMessageId: MessageId; readonly coveredMessages: number;
   readonly sourceDigest: string; readonly excerpt: string;
   /** Rendering decisions for active-turn messages. The original history remains authoritative. */

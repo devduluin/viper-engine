@@ -2,6 +2,7 @@ import { parseJsonObject } from '../messages/json.js';
 import { parseId } from '../identity/ids.js';
 import type { ContextCheckpoint, ContextReport, IntraTurnCompaction } from './checkpoint.js';
 import { TOOL_RECALL_REASONS } from './checkpoint.js';
+import { isIntraTurnMode } from './retention.js';
 
 function integer(value: unknown): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error('Invalid context counter'); return value;
@@ -19,7 +20,7 @@ function report(value: unknown): ContextReport {
 }
 export function parseContextCheckpoint(value: unknown): ContextCheckpoint {
   const row = parseJsonObject(value);
-  if ((row['version'] !== 1 && row['version'] !== 2) || typeof row['sourceDigest'] !== 'string' || !/^[a-f0-9]{64}$/.test(row['sourceDigest'])) throw new Error('Invalid context checkpoint');
+  if ((row['version'] !== 1 && row['version'] !== 2 && row['version'] !== 3) || typeof row['sourceDigest'] !== 'string' || !/^[a-f0-9]{64}$/.test(row['sourceDigest'])) throw new Error('Invalid context checkpoint');
   if (typeof row['excerpt'] !== 'string' || new TextEncoder().encode(row['excerpt']).byteLength > 65536) throw new Error('Invalid context excerpt');
   return Object.freeze({ version: row['version'], conversationId: parseId('conversation', row['conversationId']), runId: parseId('run', row['runId']),
     preserveFromMessageId: parseId('message', row['preserveFromMessageId']), coveredMessages: integer(row['coveredMessages']),
@@ -31,7 +32,7 @@ function intraTurn(value: unknown): readonly IntraTurnCompaction[] {
   if (!Array.isArray(value)) throw new Error('Invalid intra-turn compaction plan');
   const seen = new Set<string>();
   return Object.freeze(value.map((entry): IntraTurnCompaction => {
-    if (!Array.isArray(entry) || entry.length !== 2 || (entry[1] !== 'summary' && entry[1] !== 'header')) {
+    if (!Array.isArray(entry) || entry.length !== 2 || !isIntraTurnMode(entry[1])) {
       throw new Error('Invalid intra-turn compaction entry');
     }
     const id = parseId('message', entry[0]);
