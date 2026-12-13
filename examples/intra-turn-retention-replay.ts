@@ -28,12 +28,7 @@ const conversationId = parseId('conversation', 'dg-fixture');
 const anchor = parseMessage({ role: 'user', id: 'start', content: [{ type: 'text', text: 'Follow the ledger and keep exact evidence.' }] });
 const arms: Readonly<Record<string, Partial<ContextBudget>>> = {
   baseline: {},
-  '1A-6-256': { intraTurnToolFacts: 'facts_v1_6_256' },
-  '1A-6-400': { intraTurnToolFacts: 'facts_v1_6_400' },
-  '1A-12-256': { intraTurnToolFacts: 'facts_v1_12_256' },
-  '1A-12-400': { intraTurnToolFacts: 'facts_v1_12_400' },
   '1B': { intraTurnAssistantNotes: true },
-  '1A+1B': { intraTurnToolFacts: 'facts_v1_6_256', intraTurnAssistantNotes: true },
 };
 
 function load(archive: string): Module[] {

@@ -1,12 +1,11 @@
 import type { ContextBudget } from '../../contracts/context/budget.js';
-import { isToolFactProfile } from '../../contracts/context/retention.js';
 import type { MessageId } from '../../contracts/identity/ids.js';
 import type { Message } from '../../contracts/messages/message.js';
 import type { ModelRequest } from '../../contracts/models/gateway.js';
 import { containsFailureEvidence, rawContentText } from './key-facts.js';
 import { jsonBytes } from './memo.js';
 import { assistantCompaction } from './assistant-retention.js';
-import { LEGACY_MIN_SUMMARY_BYTES, MAX_MICRO_FACT_BYTES, microFactBytes, renderingMode, renderMessage, shrinksContent } from './intra-turn-render.js';
+import { LEGACY_MIN_SUMMARY_BYTES, renderingMode, renderMessage, shrinksContent } from './intra-turn-render.js';
 
 export { intraTurnPlan, replayIntraTurn } from './intra-turn-render.js';
 
@@ -114,61 +113,13 @@ function binaryCompact(request: ModelRequest, indices: readonly number[], budget
   return { request: fits(rounded, budget) ? rounded : best, fitted: true };
 }
 
-function bareHeader(message: Message): Message {
-  return renderMessage(message, renderingMode(message) === 'summary' ? 'header' : 'header_v1');
-}
+const toHeader: Compactor = message => renderMessage(message, 'header');
 
-function narrowSummary(message: Message): Message {
-  if (renderingMode(message) === 'summary') return bareHeader(message);
-  const stub = renderMessage(message, 'micro_v1');
-  const bare = bareHeader(message);
-  if (!shrinksContent(stub, bare) || shrinksContent(stub, message)) return bare;
-  return shrinksContent(message, stub) || sameTextRendering(message, stub) ? stub : message;
-}
-
-function sameTextRendering(left: Message, right: Message): boolean {
-  const a = left.content[0], b = right.content[0];
-  return a?.type === 'text' && b?.type === 'text' && a.text === b.text;
-}
-
-function toolSummaries(request: ModelRequest, eligible: ReadonlySet<MessageId>, includeMicro: boolean, compact: Compactor) {
-  return request.messages.flatMap((message, index) => {
-    if (message.role !== 'tool' || !eligible.has(message.id)) return [];
-    const mode = renderingMode(message);
-    const summary = mode === 'summary' || isToolFactProfile(mode) || includeMicro && mode === 'micro_v1';
-    if (!summary) return [];
-    const replacement = compact(message, index);
-    // A byte-identical stub still needs its micro quota accounted for, without changing the provider prefix.
-    return replacement !== message && (shrinksContent(message, replacement) || renderingMode(replacement) === 'micro_v1') ? [index] : [];
-  });
-}
-
-function capMicroStubs(request: ModelRequest, eligible: ReadonlySet<MessageId>): ModelRequest | undefined {
-  // The mandatory headers are already charged to the request budget. Bound additional evidence separately.
-  let bytes = 0;
-  const oldest: { index: number; bytes: number }[] = [];
-  for (const [index, message] of request.messages.entries()) {
-    if (renderingMode(message) !== 'micro_v1') continue;
-    const extra = microFactBytes(message);
-    bytes += extra;
-    if (extra > 0 && eligible.has(message.id)) oldest.push({ index, bytes: extra });
-  }
-  let discard = 0;
-  while (bytes > MAX_MICRO_FACT_BYTES && discard < oldest.length) bytes -= oldest[discard++]!.bytes;
-  if (bytes > MAX_MICRO_FACT_BYTES) return undefined;
-  return discard === 0 ? request : { ...request, messages: applyCompaction(request.messages, oldest.map(entry => entry.index), discard, bareHeader) };
-}
-
-/** Spend a bounded share on one scalar per result before dropping the oldest stubs under pressure. */
-function compactToolStubs(request: ModelRequest, eligible: ReadonlySet<MessageId>, budget: ContextBudget, fits: Fits,
-  keepBoundedFacts: boolean): StageResult {
-  const narrow = binaryCompact(request, toolSummaries(request, eligible, false, narrowSummary), budget, fits, narrowSummary);
-  const capped = capMicroStubs(narrow.request, eligible);
-  if (capped === undefined) return { request, fitted: false };
-  if (fits(capped, budget)) return { request: capped, fitted: true };
-  // A soft headroom probe can back off to the next budget before discarding facts within their allowance.
-  if (keepBoundedFacts) return { request: capped, fitted: false };
-  return binaryCompact(capped, toolSummaries(capped, eligible, true, bareHeader), budget, fits, bareHeader);
+/** Stage 4: key-facts summaries (oldest first) shrink to the bare header measured from the original output. */
+function headerOnlyStage(request: ModelRequest, eligible: ReadonlySet<MessageId>, budget: ContextBudget, fits: Fits): StageResult {
+  const indices = request.messages.flatMap((message, index) => message.role === 'tool' && eligible.has(message.id)
+    && renderingMode(message) === 'summary' && shrinksContent(message, toHeader(message, index)) ? [index] : []);
+  return binaryCompact(request, indices, budget, fits, toHeader);
 }
 
 function withoutUnreadToolBatch(messages: readonly Message[], eligible: ReadonlySet<MessageId>): ReadonlySet<MessageId> {
@@ -182,16 +133,18 @@ function withoutUnreadToolBatch(messages: readonly Message[], eligible: Readonly
 }
 
 /**
- * Prefer older completed evidence and try to keep the unread tool batch intact. `softProbe` marks a headroom probe that
- * may fail and back off to a larger target before bounded facts are discarded; the final proactive pass at the real
- * target must pass false, or a target that only bare headers reach would leave the request uncompacted.
+ * Fallback compaction inside the active turn when inter-turn summarization alone still exceeds the context budget.
+ * Stage 1 compacts oldest completed non-skill tool outputs (keeping key facts); Stage 2 compacts oldest assistant text
+ * and tool arguments; Stage 3 compacts protected skill_read outputs; Stage 4 drops the key facts of every compacted tool
+ * output (header only, ~50 B each) when the summaries themselves still exceed the budget. Every stage is deterministic.
+ * Older completed evidence goes first; the unread tool batch is kept intact when possible.
  */
 export function compactIntraTurn(request: ModelRequest, protectedIds: ReadonlySet<MessageId>, budget: ContextBudget,
-  fits: Fits, aggressive = true, softProbe = !aggressive): ModelRequest | undefined {
+  fits: Fits, aggressive = true): ModelRequest | undefined {
   const skills = protectedSkillIndices(request.messages, protectedIds);
   const older = withoutUnreadToolBatch(request.messages, protectedIds);
   if (older !== protectedIds || !aggressive) {
-    const keptTail = compactStages(request, older, skills, budget, fits, true, softProbe && budget.intraTurnToolFacts !== undefined);
+    const keptTail = compactStages(request, older, skills, budget, fits, true);
     if (keptTail !== undefined || !aggressive) return keptTail;
   }
   // A very large unread batch may itself exceed the hard context limit.
@@ -203,7 +156,7 @@ export function compactInheritedToolResults(request: ModelRequest, eligible: Rea
   fits: Fits): ModelRequest {
   const calls = request.messages.flatMap(message => message.role === 'assistant' ? message.toolCalls ?? [] : []);
   const skills = new Set(calls.filter(call => isSkillReadTool(call.name)).map(call => call.id));
-  const compact: Compactor = message => renderMessage(message, budget.intraTurnToolFacts ?? 'summary');
+  const compact: Compactor = message => renderMessage(message, 'summary');
   const indices = compactableToolIndices(request.messages, eligible, index => {
     const message = request.messages[index];
     if (message?.role !== 'tool' || message.outcome !== 'success' || skills.has(message.toolCallId)
@@ -216,8 +169,8 @@ export function compactInheritedToolResults(request: ModelRequest, eligible: Rea
 }
 
 function compactStages(request: ModelRequest, eligible: ReadonlySet<MessageId>, skills: ReadonlySet<number>, budget: ContextBudget,
-  fits: Fits, keepSkills = false, keepBoundedFacts = false): ModelRequest | undefined {
-  const compact: Compactor = message => renderMessage(message, budget.intraTurnToolFacts ?? 'summary');
+  fits: Fits, keepSkills = false): ModelRequest | undefined {
+  const compact: Compactor = message => renderMessage(message, 'summary');
   const tools = compactableToolIndices(request.messages, eligible, index => !skills.has(index), compact);
   const ordinary = binaryCompact(request, tools, budget, fits, compact);
   if (ordinary.fitted) return ordinary.request;
@@ -226,7 +179,7 @@ function compactStages(request: ModelRequest, eligible: ReadonlySet<MessageId>, 
   if (notes.fitted) return notes.request;
   const remaining = keepSkills ? notes : compactSkillResults(notes.request, eligible, skills, budget, fits, compact);
   if (remaining.fitted) return remaining.request;
-  const stubs = compactToolStubs(remaining.request, eligible, budget, fits, keepBoundedFacts);
+  const stubs = headerOnlyStage(remaining.request, eligible, budget, fits);
   if (stubs.fitted) return stubs.request;
   if (keepSkills || !budget.intraTurnAssistantNotes) return undefined;
   return compactProtectedNotes(stubs.request, eligible, budget, fits);

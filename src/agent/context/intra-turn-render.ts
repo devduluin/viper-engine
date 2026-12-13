@@ -1,17 +1,13 @@
 import type { IntraTurnCompaction } from '../../contracts/context/checkpoint.js';
-import { isToolFactProfile, TOOL_FACT_PROFILES, type IntraTurnMode, type ToolFactProfile } from '../../contracts/context/retention.js';
+import type { IntraTurnMode } from '../../contracts/context/retention.js';
 import type { AssistantMessage, Message, ToolCall, ToolResultMessage } from '../../contracts/messages/message.js';
 import { extractKeyFacts, rawContentText } from './key-facts.js';
-import { collectRetainedFacts } from './key-facts-retention.js';
 import { mediaSourceMessage } from './media.js';
 import { jsonBytes, memoizedByMessage } from './memo.js';
 
 const COMPACTED_TEXT_BLOCK = Object.freeze({ type: 'text' as const, text: '[Assistant text compacted]' });
 const COMPACTED_TEXT_BYTES = jsonBytes([COMPACTED_TEXT_BLOCK]);
 export const LEGACY_MIN_SUMMARY_BYTES = 2000;
-const MAX_FACT_SUMMARY_BYTES = 1536;
-const MAX_MICRO_BYTES = 256;
-export const MAX_MICRO_FACT_BYTES = 2048;
 const renderings = new WeakMap<Message, { readonly source: Message; readonly mode: IntraTurnMode }>();
 const bySource = new WeakMap<Message, Map<IntraTurnMode, Message>>();
 
@@ -40,38 +36,6 @@ function legacySummary(message: ToolResultMessage): ToolResultMessage {
   return shrinksContent(message, candidate) ? candidate : base;
 }
 
-const archiveHeader = (message: ToolResultMessage) => `${header(message)}\nSource messageId: ${message.id}`;
-
-function factSummary(message: ToolResultMessage, profile: ToolFactProfile): ToolResultMessage {
-  const { lines, minimumBytes } = TOOL_FACT_PROFILES[profile];
-  const original = jsonBytes(message.content);
-  let text = archiveHeader(message);
-  if (original < minimumBytes) return withText(message, text);
-  const { ranked, excerpt } = collectRetainedFacts(message);
-  const byteLimit = Math.min(MAX_FACT_SUMMARY_BYTES, original - 1);
-  let selected = 0;
-  for (const fact of ranked) {
-    const next = `${text}\n- ${fact.line}`;
-    if (jsonBytes([{ type: 'text', text: next }]) > byteLimit) continue;
-    text = next;
-    if (++selected >= lines) break;
-  }
-  const next = `${text}\nExcerpt: ${excerpt}`;
-  if (selected === 0 && excerpt && original > LEGACY_MIN_SUMMARY_BYTES && jsonBytes([{ type: 'text', text: next }]) <= byteLimit) {
-    text = next;
-  }
-  return withText(message, text);
-}
-
-function microSummary(message: ToolResultMessage): ToolResultMessage {
-  const base = archiveHeader(message);
-  const { ranked } = collectRetainedFacts(message);
-  const fits = (line: string) => jsonBytes([{ type: 'text', text: `${base}\n- ${line}` }]) <= MAX_MICRO_BYTES;
-  const scalar = ranked.find(fact => fact.scalar && fact.priority === 3 && fits(fact.line))
-    ?? ranked.find(fact => fact.scalar && fits(fact.line));
-  return withText(message, scalar ? `${base}\n- ${scalar.line}` : base);
-}
-
 function compactedArgs(args: ToolCall['arguments']): ToolCall['arguments'] {
   const kept: Record<string, unknown> = { _compacted: true };
   for (const key of ['path', 'startLine', 'endLine', 'offset', 'limit'] as const) {
@@ -94,12 +58,9 @@ function compactedAssistant(message: AssistantMessage, argsOnly: boolean): Assis
 }
 
 function renderTool(message: ToolResultMessage, mode: IntraTurnMode): ToolResultMessage {
-  if (isToolFactProfile(mode)) return factSummary(message, mode);
   switch (mode) {
     case 'summary': return legacySummary(message);
     case 'header': return legacyHeader(message);
-    case 'header_v1': return withText(message, archiveHeader(message));
-    case 'micro_v1': return microSummary(message);
     default: return message;
   }
 }
@@ -141,12 +102,6 @@ function stableByMode(original: Message) {
   const cache = new Map<IntraTurnMode, Message>();
   bySource.set(original, cache);
   return cache;
-}
-
-export function microFactBytes(source: Message): number {
-  const stub = renderMessage(source, 'micro_v1');
-  if (renderingMode(stub) !== 'micro_v1') return 0;
-  return Math.max(0, jsonBytes(stub.content) - jsonBytes(renderMessage(source, 'header_v1').content));
 }
 
 export function replayIntraTurn(entries: readonly IntraTurnCompaction[] = []) {

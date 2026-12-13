@@ -133,7 +133,7 @@ function compactRetained(selection: Selection, retained: readonly Message[], pro
     : compactIntraTurn(selection.request, ids, target, candidateFits, aggressive)
       ?? (aggressive ? undefined
         : compactIntraTurn(selection.request, ids, withHeadroom(budget, selection.request.maxOutputTokens, FALLBACK_PROACTIVE_HEADROOM), candidateFits, false)
-          ?? compactIntraTurn(selection.request, ids, budget, candidateFits, false, false));
+          ?? compactIntraTurn(selection.request, ids, budget, candidateFits, false));
   return request === undefined ? undefined : { ...selection, request };
 }
 

@@ -5,7 +5,6 @@ import { prefixDigest, summarizedPrefix } from './summary.js';
 import type { SummarySource } from './summary.js';
 import { historyTurns } from './turns.js';
 import { assistantNoteBytes, MAX_RETAINED_NOTE_BYTES, unresolvedCallIds } from './assistant-retention.js';
-import { MAX_MICRO_FACT_BYTES, microFactBytes } from './intra-turn-render.js';
 
 /** Validate before recovery can resume any approved tool, including when history has pending calls. */
 export function assertContextCheckpoint(input: SummarySource, previous: ContextCheckpoint, budget: ContextBudget): void {
@@ -29,13 +28,10 @@ function assertIntraTurn(history: readonly Message[], entries: readonly IntraTur
   const active = new Map(history.map(message => [message.id, message]));
   const unresolved = unresolvedCallIds(history);
   let retained = 0;
-  let micro = 0;
   for (const [id, mode] of entries) {
     const message = active.get(id);
     retained += assertIntraTurnEntry(message, mode, unresolved);
     if (retained > MAX_RETAINED_NOTE_BYTES) throw new Error('Invalid retained assistant notes in context checkpoint');
-    if (message && mode === 'micro_v1') micro += microFactBytes(message);
-    if (micro > MAX_MICRO_FACT_BYTES) throw new Error('Context checkpoint exceeds the micro fact byte limit');
   }
 }
 
