@@ -15,6 +15,7 @@ export interface AnthropicToolSearchOptions {
 export const NATIVE_TOOL_SEARCH: BetaToolSearchToolRegex20251119 = {
   type: 'tool_search_tool_regex_20251119', name: 'tool_search_tool_regex',
 };
+const NATIVE_SEARCH_MODELS: ReadonlySet<string> = new Set(['claude-sonnet-5-5', 'claude-haiku-5-5']);
 export const SEARCH_GUIDANCE = "For specialized tools, try native regex Tool Search before a generic tool. Use short English capability terms or tool names in any language. If it misses, use viper__search_tools with equivalent terms.";
 
 export interface NativeSearchPlan {
@@ -24,7 +25,7 @@ export interface NativeSearchPlan {
 }
 
 function eligible(request: ModelRequest) {
-  return request.model === 'claude-sonnet-5-5' && request.tools.length >= 30 &&
+  return NATIVE_SEARCH_MODELS.has(request.model) && request.tools.length >= 30 &&
     request.tools.some(tool => tool.name === TOOL_SEARCH_NAME) &&
     !request.tools.some(tool => tool.name === NATIVE_TOOL_SEARCH.name);
 }

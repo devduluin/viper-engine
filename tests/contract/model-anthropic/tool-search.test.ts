@@ -66,21 +66,23 @@ function named(params: BetaMessageStreamParams, name: string): BetaTool | undefi
   return params.tools?.find((item): item is BetaTool => 'input_schema' in item && item.name === name);
 }
 
-test('large Sonnet catalogs defer tools and replay exact native search results across a new gateway and run', async () => {
-  const store = memory();
-  const first = gateway(store, nativeBlocks);
-  const decision = await first.model.generate(request([user]));
-  assert.ok(decision.ok && decision.decision.kind === 'tool_calls');
-  assert.equal(decision.decision.calls.length, 1);
-  assert.ok(first.sent[0]!.tools?.some(tool => tool.type === 'tool_search_tool_regex_20251119'));
-  const deferred = named(first.sent[0]!, outline);
-  assert.equal(deferred?.defer_loading, true);
-  assert.equal(deferred?.cache_control, undefined);
-  const restored = gateway(store);
-  assert.ok((await restored.model.generate(request([user, assistant, result], { runId: parseId('run', 'next') }))).ok);
-  assert.deepEqual(restored.sent[0]!.messages[1]?.content, nativeBlocks);
-  assert.equal(named(restored.sent[0]!, outline)?.defer_loading, true);
-});
+for (const model of ['claude-sonnet-5-5', 'claude-haiku-5-5']) {
+  test(`${model} defers large catalogs and replays native results across a new gateway and run`, async () => {
+    const store = memory();
+    const first = gateway(store, nativeBlocks);
+    const decision = await first.model.generate(request([user], { model }));
+    assert.ok(decision.ok && decision.decision.kind === 'tool_calls');
+    assert.equal(decision.decision.calls.length, 1);
+    assert.ok(first.sent[0]!.tools?.some(tool => tool.type === 'tool_search_tool_regex_20251119'));
+    const deferred = named(first.sent[0]!, outline);
+    assert.equal(deferred?.defer_loading, true);
+    assert.equal(deferred?.cache_control, undefined);
+    const restored = gateway(store);
+    assert.ok((await restored.model.generate(request([user, assistant, result], { model, runId: parseId('run', 'next') }))).ok);
+    assert.deepEqual(restored.sent[0]!.messages[1]?.content, nativeBlocks);
+    assert.equal(named(restored.sent[0]!, outline)?.defer_loading, true);
+  });
+}
 
 test('a removed reference and a different authenticated actor cannot recover native replay', async () => {
   const store = memory(), first = gateway(store, nativeBlocks);
@@ -112,7 +114,7 @@ test('the multilingual local search result can reference only currently availabl
 
 test('small catalogs and other models keep standard tool calling', async () => {
   const { model, sent } = gateway(memory());
-  await model.generate(request([user], { tools: tools.slice(0, 3), stableToolCount: 3 }));
-  await model.generate(request([user], { model: 'claude-haiku-5-5' }));
+  await model.generate(request([user], { model: 'claude-haiku-5-5', tools: tools.slice(0, 3), stableToolCount: 3 }));
+  await model.generate(request([user], { model: 'claude-opus-5-5' }));
   assert.ok(sent.every(params => params.tools?.every(tool => 'input_schema' in tool && tool.defer_loading !== true)));
 });
