@@ -1,7 +1,7 @@
 import type { ContextBudget } from '../../contracts/context/budget.js';
 import { resolveContextBudget } from '../../contracts/context/budget.js';
 import type { ContextCheckpoint, ToolRecallReport } from '../../contracts/context/checkpoint.js';
-import type { Message, ContextMessage } from '../../contracts/messages/message.js';
+import type { Message } from '../../contracts/messages/message.js';
 import type { MessageId } from '../../contracts/identity/ids.js';
 import type { ModelCapabilities, ModelRequest } from '../../contracts/models/gateway.js';
 import { BudgetExceeded } from '../policies/limits.js';
@@ -26,11 +26,26 @@ const summaryVersion = (budget: ContextBudget): 2 | 3 => budget.historySummaryAn
 function fits(request: ModelRequest, budget: ContextBudget): boolean {
   return bytes(request) <= budget.maxInputBytes && estimateContextText(request).tokens + request.maxOutputTokens + budget.framingReserveTokens <= budget.windowTokens;
 }
+// A window-first anchor makes every turn protected, so no cut is legal and the whole inherited window is sent
+// uncompacted. Redirect only that pathological anchor to the active request; explicit mid-window anchors are kept.
+function strandedWindowAnchor(requested: MessageId, messages: readonly Message[], lastUser: Message, previous: ContextCheckpoint | undefined): boolean {
+  const untouched = previous === undefined || previous.coveredMessages === 0;
+  return untouched && requested === messages[0]?.id && requested !== lastUser.id;
+}
+function lastUserMessage(messages: readonly Message[]): Message | undefined {
+  return [...messages].reverse().find(message => message.role === 'user');
+}
+function resolveAnchor(start: MessageId | undefined, previous: ContextCheckpoint | undefined, lastUser: Message | undefined, first: Message | undefined): MessageId | undefined {
+  return start ?? previous?.preserveFromMessageId ?? lastUser?.id ?? first?.id;
+}
 function anchor(input: ContextInput, previous?: ContextCheckpoint, start?: MessageId): MessageId {
-  const lastUser = [...input.history.messages].reverse().find((message): message is ContextMessage => message.role === 'user');
-  const id = start ?? previous?.preserveFromMessageId ?? lastUser?.id ?? input.history.messages[0]?.id;
-  if (id === undefined) throw new Error('Context history is empty');
-  if (!input.history.messages.some(message => message.id === id)) throw new Error('Context anchor missing from history'); return id;
+  const messages = input.history.messages;
+  const lastUser = lastUserMessage(messages);
+  const requested = resolveAnchor(start, previous, lastUser, messages[0]);
+  if (requested === undefined) throw new Error('Context history is empty');
+  if (!messages.some(message => message.id === requested)) throw new Error('Context anchor missing from history');
+  const stranded = lastUser !== undefined && strandedWindowAnchor(requested, messages, lastUser, previous);
+  return stranded && lastUser !== undefined ? lastUser.id : requested;
 }
 function candidate(input: ContextInput, full: ModelRequest, historyView: readonly Message[], covered: number, budget: ContextBudget): Selection {
   const prefix = input.history.messages.slice(0, covered);
