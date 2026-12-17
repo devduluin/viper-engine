@@ -1,7 +1,7 @@
 import type { ContextBudget } from '../../contracts/context/budget.js';
 import { resolveContextBudget } from '../../contracts/context/budget.js';
 import type { ContextCheckpoint, ToolRecallReport } from '../../contracts/context/checkpoint.js';
-import type { Message } from '../../contracts/messages/message.js';
+import type { Message, ContextMessage } from '../../contracts/messages/message.js';
 import type { MessageId } from '../../contracts/identity/ids.js';
 import type { ModelCapabilities, ModelRequest } from '../../contracts/models/gateway.js';
 import { BudgetExceeded } from '../policies/limits.js';
@@ -28,24 +28,21 @@ function fits(request: ModelRequest, budget: ContextBudget): boolean {
 }
 // A window-first anchor makes every turn protected, so no cut is legal and the whole inherited window is sent
 // uncompacted. Redirect only that pathological anchor to the active request; explicit mid-window anchors are kept.
-function strandedWindowAnchor(requested: MessageId, messages: readonly Message[], lastUser: Message, previous: ContextCheckpoint | undefined): boolean {
-  const untouched = previous === undefined || previous.coveredMessages === 0;
-  return untouched && requested === messages[0]?.id && requested !== lastUser.id;
-}
-function lastUserMessage(messages: readonly Message[]): Message | undefined {
-  return [...messages].reverse().find(message => message.role === 'user');
-}
-function resolveAnchor(start: MessageId | undefined, previous: ContextCheckpoint | undefined, lastUser: Message | undefined, first: Message | undefined): MessageId | undefined {
-  return start ?? previous?.preserveFromMessageId ?? lastUser?.id ?? first?.id;
-}
 function anchor(input: ContextInput, previous?: ContextCheckpoint, start?: MessageId): MessageId {
-  const messages = input.history.messages;
-  const lastUser = lastUserMessage(messages);
-  const requested = resolveAnchor(start, previous, lastUser, messages[0]);
-  if (requested === undefined) throw new Error('Context history is empty');
-  if (!messages.some(message => message.id === requested)) throw new Error('Context anchor missing from history');
-  const stranded = lastUser !== undefined && strandedWindowAnchor(requested, messages, lastUser, previous);
-  return stranded && lastUser !== undefined ? lastUser.id : requested;
+  const lastUser = [...input.history.messages].reverse().find((message): message is ContextMessage => message.role === 'user');
+  const id = start ?? previous?.preserveFromMessageId ?? lastUser?.id ?? input.history.messages[0]?.id;
+  if (id === undefined) throw new Error('Context history is empty');
+  if (!input.history.messages.some(message => message.id === id)) throw new Error('Context anchor missing from history'); return id;
+}
+/**
+ * A window-first anchor on an untouched checkpoint protects every turn, so nothing may be cut and the whole inherited
+ * window is sent. The active request is a legal alternative anchor for that case only; both are estimated below.
+ */
+function bulkHistoryAnchor(previous: ContextCheckpoint | undefined, messages: readonly Message[], preserve: MessageId): MessageId | undefined {
+  if (previous !== undefined && previous.coveredMessages > 0) return undefined;
+  const lastUser = [...messages].reverse().find(message => message.role === 'user');
+  if (lastUser === undefined || lastUser.id === preserve || preserve !== messages[0]?.id) return undefined;
+  return lastUser.id;
 }
 function candidate(input: ContextInput, full: ModelRequest, historyView: readonly Message[], covered: number, budget: ContextBudget): Selection {
   const prefix = input.history.messages.slice(0, covered);
@@ -211,15 +208,10 @@ function recallBudget(budget: ContextBudget, recall: ReturnType<typeof toolRecal
   return { budget, report: { reason, targetTokens: base } };
 }
 
-/** Recency-first complete turns. Canonical history/ledger are never edited or replaced. */
-export function prepareContext(input: ContextInput, capabilities: ModelCapabilities, now: number, options: Partial<ContextBudget>,
-  previous?: ContextCheckpoint, start?: MessageId, projection?: ProjectObservations, preserveWarmPrefix = true) {
-  const budget = resolveContextBudget(options); const full = assembleContext(input, capabilities, now);
-  if (previous !== undefined) assertContextCheckpoint(input, previous, budget);
-  const recall = budget.toolRecallBytes === undefined ? undefined : toolRecallProjection(input.history.messages, budget.toolRecallBytes);
-  const { project, fit } = projectedFit(projection, capabilities.contentTypes, recall);
-  const preserve = anchor(input, previous, start);
-  const effective = recallBudget(budget, recall);
+/** Builds the model request and checkpoint for one anchor choice. */
+function assemble(input: ContextInput, full: ReturnType<typeof assembleContext>, budget: ContextBudget, preserve: MessageId,
+  fit: (raw: ModelRequest, budget: ContextBudget) => boolean, previous: ContextCheckpoint | undefined, preserveWarmPrefix: boolean,
+  project: (raw: ModelRequest) => ModelRequest, effective: ReturnType<typeof recallBudget>) {
   const selected = chooseSelection(input, full.request, effective.budget, preserve, fit, previous, preserveWarmPrefix);
   const request = Object.freeze(project(selected.request));
   const estimate = estimateContextText(request);
@@ -232,4 +224,21 @@ export function prepareContext(input: ContextInput, capabilities: ModelCapabilit
       hasUnpricedMedia: estimate.hasUnpricedMedia, excludesProviderFraming: true,
       ...(effective.report === undefined ? {} : { toolRecall: Object.freeze(effective.report) }) }) });
   return { request, estimate, checkpoint };
+}
+
+/** Recency-first complete turns. Canonical history/ledger are never edited or replaced. */
+export function prepareContext(input: ContextInput, capabilities: ModelCapabilities, now: number, options: Partial<ContextBudget>,
+  previous?: ContextCheckpoint, start?: MessageId, projection?: ProjectObservations, preserveWarmPrefix = true) {
+  const budget = resolveContextBudget(options); const full = assembleContext(input, capabilities, now);
+  if (previous !== undefined) assertContextCheckpoint(input, previous, budget);
+  const recall = budget.toolRecallBytes === undefined ? undefined : toolRecallProjection(input.history.messages, budget.toolRecallBytes);
+  const { project, fit } = projectedFit(projection, capabilities.contentTypes, recall);
+  const preserve = anchor(input, previous, start);
+  const effective = recallBudget(budget, recall);
+  const primary = assemble(input, full, budget, preserve, fit, previous, preserveWarmPrefix, project, effective);
+  // The alternate anchor is only legal for the stranded case, and only adopted when it actually sends fewer tokens.
+  const alternate = bulkHistoryAnchor(previous, input.history.messages, preserve);
+  if (alternate === undefined) return primary;
+  const secondary = assemble(input, full, budget, alternate, fit, previous, preserveWarmPrefix, project, effective);
+  return secondary.estimate.tokens < primary.estimate.tokens ? secondary : primary;
 }
