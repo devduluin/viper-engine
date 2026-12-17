@@ -57,13 +57,15 @@ export class PooledMcpGateway implements McpGateway {
       options = Object.freeze({ ...options });
       const initial = timingFailure(options, this.clock.now());
       if (initial !== undefined) return notDispatched(initial);
-      return await timedMcp(this.clock, this.operationTimeoutMs, options, async bounded => {
-        const gateway = await this.acquire(request);
-        const blocked = timingFailure(bounded, this.clock.now());
-        if (blocked !== undefined) return notDispatched(blocked);
-        handedOff = true;
-        return gateway.callTool(request, bounded);
-      });
+      // Only acquiring the connection is bounded here. The call itself is bounded by the connection's
+      // gateway, which measures silence (progress resets it) under the caller's absolute deadlineAt.
+      // Wrapping the call in this total-duration timer too cut honest long tools at
+      // requestTimeoutMs + connectTimeoutMs (320 s in production) while heartbeats were still arriving.
+      const gateway = await timedMcp(this.clock, this.operationTimeoutMs, options, () => this.acquire(request));
+      const blocked = timingFailure(options, this.clock.now());
+      if (blocked !== undefined) return notDispatched(blocked);
+      handedOff = true;
+      return await gateway.callTool(request, options);
     } catch (error) {
       if (handedOff) return afterDispatch(error, options.signal);
       const failure = operationFailure(error, options.signal);
