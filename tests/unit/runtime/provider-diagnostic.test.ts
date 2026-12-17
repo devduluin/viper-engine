@@ -4,13 +4,34 @@ import Anthropic from '@anthropic-ai/sdk';
 import { providerDiagnostic } from '../../../src/adapters/models/diagnostic.js';
 import { modelFailureFrom } from '../../../src/adapters/models/anthropic/errors.js';
 
-test('a provider rejection keeps status, error type and request id, never the provider message', () => {
-  const body = { type: 'error', error: { type: 'invalid_request_error', message: 'prompt says SECRET-123' } };
-  const error = Anthropic.APIError.generate(400, body, 'prompt says SECRET-123', new Headers({ 'request-id': 'req_011abc' }));
+const rejected = (message: string, type = 'invalid_request_error', status = 400) =>
+  Anthropic.APIError.generate(status, { type: 'error', error: { type, message } }, message, new Headers({ 'request-id': 'req_011abc' }));
+
+test('a provider rejection keeps status, error type, request id and a cause slug, never the provider message', () => {
+  const error = rejected('prompt says SECRET-123');
   const failure = modelFailureFrom(error);
   assert.equal(failure.code, 'unsupported');
-  assert.equal(failure.diagnostic, '400 invalid_request_error req_011abc');
+  assert.equal(failure.diagnostic, '400 invalid_request_error req_011abc cause=other');
   assert.ok(!JSON.stringify(failure).includes('SECRET'), 'provider text is never kept');
   assert.equal(modelFailureFrom(new Error('x')).diagnostic, undefined, 'non-provider errors carry no diagnostic');
   assert.equal(providerDiagnostic({ status: 529, error: { error: { type: 'overloaded error<script>' } } }), '529 overloadederrorscript');
+});
+
+test('the cause states why the request was refused, with the provider numbers and no prompt text', () => {
+  const tooLong = modelFailureFrom(rejected('prompt is too long: 214933 tokens > 200000 maximum SECRET-BODY'));
+  assert.equal(tooLong.diagnostic, '400 invalid_request_error req_011abc cause=prompt_too_long:214933>200000');
+  assert.ok(!JSON.stringify(tooLong).includes('SECRET'), 'only the slug and numbers survive');
+
+  const thinking = modelFailureFrom(rejected('messages.7.content.2: thinking blocks are not supported for this model'));
+  assert.match(thinking.diagnostic ?? '', /cause=thinking_block_rejected$/);
+
+  const maxTokens = modelFailureFrom(rejected('max_tokens: 40000 > 32000, which is the maximum allowed'));
+  assert.match(maxTokens.diagnostic ?? '', /cause=max_tokens:40000>32000$/);
+
+  const pairing = modelFailureFrom(rejected('tool_use ids were found without tool_result blocks immediately after: toolu_01'));
+  assert.match(pairing.diagnostic ?? '', /cause=tool_use_without_result$/);
+
+  // An unmatched refusal is still identifiable as a new, unknown failure mode.
+  const unknown = modelFailureFrom(rejected('something unprecedented happened'));
+  assert.match(unknown.diagnostic ?? '', /cause=other$/);
 });
