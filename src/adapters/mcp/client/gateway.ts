@@ -73,7 +73,7 @@ export class SdkMcpGateway implements McpGateway {
     if (blocked !== undefined) return notDispatched(blocked);
     let sent = false;
     try {
-      return await timedMcp(this.options.clock, this.options.requestTimeoutMs, options, async bounded => {
+      return await timedMcp(this.options.clock, this.options.requestTimeoutMs, options, async (bounded, touch) => {
         const revision = this.catalog.revision;
         const stale = await this.staleDefinition(request, bounded);
         if (stale !== undefined) return notDispatched(stale);
@@ -84,7 +84,15 @@ export class SdkMcpGateway implements McpGateway {
         sent = true;
         const raw = await this.session.client.request({
           method: 'tools/call', params: { name: request.tool.name, arguments: request.arguments },
-        }, CallToolResultSchema, this.requestOptions(bounded));
+        }, CallToolResultSchema, {
+          ...this.requestOptions(bounded),
+          // A long tool sends nothing while it works and the HTTP transport cuts an idle body at 300 s.
+          // Registering a progress handler makes the SDK request progress notifications, and every
+          // notification that arrives resets that idle timer. The payload is not used: it only proves
+          // the call is still alive. Safety decisions never read it.
+          onprogress: () => touch(),
+          resetTimeoutOnProgress: true,
+        });
         return normalizeMcpToolResult(raw);
       });
     } catch (error) {

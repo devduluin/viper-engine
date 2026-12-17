@@ -2,7 +2,7 @@ import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamable
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { McpFailureCode, McpOperationResult, McpToolOutcome } from '../../../contracts/mcp/outcome.js';
 import { parseMcpToolOutcome } from '../../../contracts/mcp/parse-outcome.js';
-import { normalizedFailure } from '../errors/classify.js';
+import { normalizedFailure, undiciFailureCode } from '../errors/classify.js';
 import { DeadlineExceededError } from '../../../shared/async/errors.js';
 
 /**
@@ -30,7 +30,8 @@ function localFailure(error: unknown, signal: AbortSignal | undefined): McpFailu
   if (error instanceof DeadlineExceededError) return 'timeout';
   if (error instanceof McpError && error.code === ErrorCode.RequestTimeout) return 'timeout';
   if (error instanceof McpError && error.code === ErrorCode.ConnectionClosed) return 'connection_unavailable';
-  return 'transport';
+  // fetch hides the undici code on `cause`; without this a transport cut is a generic `transport`.
+  return undiciFailureCode(error) ?? 'transport';
 }
 
 /** A resource URI or prompt name the server did not advertise; it is never requested. */

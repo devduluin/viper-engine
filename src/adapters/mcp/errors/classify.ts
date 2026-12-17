@@ -22,11 +22,36 @@ const codeMap: Readonly<Record<string, McpFailureCode>> = {
   TRANSIENT: 'transient', RATE_LIMIT: 'transient', TOO_MANY_REQUESTS: 'transient', SERVICE_UNAVAILABLE: 'transient',
   TIMEOUT: 'timeout', ETIMEDOUT: 'timeout', ECONNRESET: 'transient', ECONNREFUSED: 'transient',
   ENOTFOUND: 'transient', EAI_AGAIN: 'transient', UNSUPPORTED: 'unsupported', CANCELLED: 'cancelled', ABORT_ERR: 'cancelled', UNKNOWN: 'unknown',
+  // undici machine codes. A refused/dropped connection surfaces ENOTFOUND/ECONNREFUSED above;
+  // these are the transport's own codes and must not be read as "the tool returned an error".
+  UND_ERR_HEADERS_TIMEOUT: 'timeout', UND_ERR_BODY_TIMEOUT: 'timeout', UND_ERR_CONNECT_TIMEOUT: 'timeout',
+  UND_ERR_SOCKET: 'connection_unavailable', UND_ERR_CLOSED: 'connection_unavailable',
 };
 
 export function machineFailureCode(value: unknown): McpFailureCode | undefined {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(value)) return undefined;
   return codeMap[value.toUpperCase().replaceAll('-', '_')];
+}
+
+/** How far down the `cause` chain a transport error is inspected. */
+const CAUSE_DEPTH = 5;
+
+/**
+ * Machine code carried by a thrown transport error or any error in its `cause` chain.
+ *
+ * `fetch` wraps the real failure: the outer error is a bare `TypeError('fetch failed')` with no
+ * `code`, and the undici code (`UND_ERR_HEADERS_TIMEOUT`, ...) sits on `cause`. Classifying the
+ * outer error alone loses the evidence and the failure falls through to a generic `transport`.
+ * Only exact machine codes are read; message text is never matched (see classify.ts header).
+ */
+export function undiciFailureCode(error: unknown, depth = CAUSE_DEPTH): McpFailureCode | undefined {
+  let current = error;
+  for (let step = 0; step <= depth && typeof current === 'object' && current !== null; step += 1) {
+    const code = machineFailureCode((current as { code?: unknown }).code);
+    if (code !== undefined) return code;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
 }
 
 const statusMap: Readonly<Record<number, McpFailureCode>> = {
