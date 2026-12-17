@@ -35,3 +35,16 @@ test('the cause states why the request was refused, with the provider numbers an
   const unknown = modelFailureFrom(rejected('something unprecedented happened'));
   assert.match(unknown.diagnostic ?? '', /cause=other$/);
 });
+
+// Observed live on 2026-12-17 against the production key: the account had spent its whole workspace quota, so every
+// request was refused with a 400 that mentions no content problem at all. Before this slug existed the whole class read
+// `cause=other`, and Core's message claimed the model refused the input, which sent the diagnosis in the wrong direction.
+test('an exhausted workspace quota is named as such, not mistaken for rejected content', () => {
+  const quota = modelFailureFrom(rejected('You have reached your specified workspace API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.'));
+  assert.equal(quota.code, 'unsupported');
+  assert.match(quota.diagnostic ?? '', /cause=quota_exhausted$/);
+  assert.ok(!JSON.stringify(quota).includes('2027-01-01'), 'the provider sentence is not kept');
+
+  const credits = modelFailureFrom(rejected('Your credit balance is too low to access the API'));
+  assert.match(credits.diagnostic ?? '', /cause=billing$/);
+});

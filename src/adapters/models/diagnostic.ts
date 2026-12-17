@@ -23,6 +23,10 @@ const CAUSES: readonly (readonly [RegExp, string])[] = [
   [/image.*(?:too large|dimensions|format)/i, 'image_rejected'],
   [/cache_control|cache breakpoint/i, 'cache_control_rejected'],
   [/credit balance|insufficient/i, 'billing'],
+  // The workspace ran out of quota for the billing period. Observed live on 2026-12-17: a 400 whose text named the
+  // reset date. Without this slug the whole class collapsed into `other`, which is why "the model refused the input"
+  // looked like a content problem for weeks.
+  [/usage limit|regain access|quota|exceeded your (?:current )?limit/i, 'quota_exhausted'],
 ];
 
 /** `cause:numbers` for a rejected request, or `other` when the wording matches nothing known. */
