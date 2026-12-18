@@ -2,7 +2,7 @@ import type { Message } from '../../contracts/messages/message.js';
 import type { ContextInput } from './assemble.js';
 import { createFingerprint } from '../../shared/fingerprints/fingerprint.js';
 import { parseMessage } from '../../contracts/messages/parse-message.js';
-import { anchoredExcerpt } from './summary-anchors.js';
+import { anchoredExcerpt, anchoredFactsExcerpt } from './summary-anchors.js';
 import { clipUtf8, evidence } from './summary-text.js';
 export type SummarySource = Pick<ContextInput, 'scope' | 'conversationId' | 'runId' | 'history'>;
 
@@ -12,10 +12,12 @@ export function prefixDigest(input: SummarySource, prefix: readonly Message[]): 
     { domain: 'viper.context-prefix', version: '1' });
 }
 const clip = clipUtf8;
-/** 1: both ends; 2: adaptive sample; 3: anchors + verbatim user requests + recent outcomes (summary-anchors.ts). */
-export type SummaryVersion = 1 | 2 | 3;
+/** 1: both ends; 2: adaptive sample; 3: anchors + verbatim user requests + recent outcomes (summary-anchors.ts);
+ * 4: v3 plus inline quantities and code symbols ranked by restatement (summary-anchors.ts). */
+export type SummaryVersion = 1 | 2 | 3 | 4;
 export function prefixExcerpt(prefix: readonly Message[], maximum: number, version: SummaryVersion = 1): string {
   if (prefix.length === 0) return '';
+  if (version === 4) return anchoredFactsExcerpt(prefix, maximum);
   if (version === 3) return anchoredExcerpt(prefix, maximum);
   // A bounded sample from both ends; counts/digest identify omissions without inventing facts.
   const sample = version === 1 ? [...prefix.slice(0, 3), ...prefix.slice(Math.max(3, prefix.length - 3))] : adaptiveSample(prefix);

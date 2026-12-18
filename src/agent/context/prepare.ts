@@ -22,7 +22,9 @@ import { toolRecallProjection } from './tool-recall.js';
 interface Selection { readonly request: ModelRequest; readonly covered: number; readonly digest: string; readonly excerpt: string }
 type ProjectObservations = (messages: readonly Message[], request: ModelRequest) => readonly Message[];
 const bytes = measuredRequestBytes;
-const summaryVersion = (budget: ContextBudget): 2 | 3 => budget.historySummaryAnchors === true ? 3 : 2;
+/** v4 (facts) implies the v3 sections; v3 requires the anchors opt-in. */
+const summaryVersion = (budget: ContextBudget): 2 | 3 | 4 =>
+  budget.historySummaryFacts === true ? 4 : budget.historySummaryAnchors === true ? 3 : 2;
 function fits(request: ModelRequest, budget: ContextBudget): boolean {
   return bytes(request) <= budget.maxInputBytes && estimateContextText(request).tokens + request.maxOutputTokens + budget.framingReserveTokens <= budget.windowTokens;
 }

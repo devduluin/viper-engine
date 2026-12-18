@@ -123,11 +123,99 @@ export function userSection(prefix: readonly Message[], maximum: number): string
   return kept.sort((a, b) => a.index - b.index).map(entry => entry.line).join('\n');
 }
 
-function recentSection(prefix: readonly Message[], maximum: number): string {
+export function recentSection(prefix: readonly Message[], maximum: number): string {
   const recent = prefix.filter(message => message.role !== 'user').slice(-RECENT_MESSAGES);
   if (recent.length === 0) return '';
   const allowance = Math.floor(maximum / recent.length);
   return clipUtf8(recent.map(message => clipUtf8(evidence(message), Math.max(0, allowance - 1))).join('\n'), maximum);
+}
+
+/**
+ * Summary v4 keeps the decisive facts v3 never saw. Measured on real runs, the omitted evidence was mostly *inline*
+ * quantities and code symbols inside assistant conclusions and tool output ("13.193 calls", "shouldCompressOutput"),
+ * which no v3 pattern matches, so only user turns survived compaction. These patterns are the deterministic, LLM-free
+ * counterpart: quantities and identifier shapes, ranked by how many distinct messages restate them (a fact repeated
+ * across a run matters more than a one-off number).
+ */
+const FACT_PATTERNS: readonly RegExp[] = [
+  /(?<![\d.,])\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?(?![\d.,])/g,
+  /(?<![\d.,])\d{3,}(?![\d.,])/g,
+  /\b[a-z][a-z0-9]*(?:[A-Z][a-z0-9]+){2,}\b/g,
+  /\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g,
+];
+const MAX_FACT_CHARS = 96;
+const FACT_SHARE = 0.3;
+
+interface Fact { readonly text: string; readonly source: number }
+interface RankedFact extends Fact { readonly restated: number }
+
+/** Distinct quantities and code symbols of one message, without secret-looking values. */
+export function messageFacts(message: Message): readonly string[] {
+  const text = scannedText(message);
+  const kept: string[] = [];
+  for (const pattern of FACT_PATTERNS) {
+    for (const match of text.matchAll(pattern)) {
+      const fact = match[0].trim().slice(0, MAX_FACT_CHARS);
+      if (fact.length < 3 || SECRET_VALUE.test(fact) || kept.includes(fact)) continue;
+      kept.push(fact);
+    }
+  }
+  return kept;
+}
+
+// summarizedPrefix binary-searches the byte allowance over the same prefix array: rank it once.
+const factRankings = new WeakMap<readonly Message[], readonly Fact[]>();
+
+function rankedFacts(prefix: readonly Message[]): readonly Fact[] {
+  const cached = factRankings.get(prefix);
+  if (cached !== undefined) return cached;
+  const ranked = rankFacts(prefix);
+  factRankings.set(prefix, ranked);
+  return ranked;
+}
+
+/** Restated facts first, then the newest restatement, then text order so the result is deterministic. */
+function rankFacts(prefix: readonly Message[]): readonly Fact[] {
+  const counts = new Map<string, number>(); const newest = new Map<string, number>();
+  prefix.forEach((message, index) => {
+    for (const fact of messageFacts(message)) {
+      counts.set(fact, (counts.get(fact) ?? 0) + 1);
+      newest.set(fact, index);
+    }
+  });
+  const rows: RankedFact[] = [...counts.entries()].map(([text, restated]) => ({ text, source: newest.get(text)!, restated }));
+  rows.sort((a, b) => b.restated - a.restated || b.source - a.source || (a.text < b.text ? -1 : a.text > b.text ? 1 : 0));
+  return rows.map(({ text, source }) => ({ text, source }));
+}
+
+/** Greedy by rank within `maximum` bytes, each line carrying the role and message ID it came from. */
+export function factsSection(prefix: readonly Message[], maximum: number): string {
+  if (prefix.length === 0 || maximum <= 0) return '';
+  const lines: string[] = []; let used = 0;
+  for (const fact of rankedFacts(prefix)) {
+    const message = prefix[fact.source]!;
+    const line = `${message.role} id=${message.id}: ${fact.text}`;
+    const cost = utf8Bytes(line) + 1;
+    if (used + cost > maximum) continue;
+    used += cost; lines.push(line);
+  }
+  return clipUtf8(lines.join('\n'), maximum);
+}
+
+/** v4: v3 sections plus a bounded fact section, all still inside the caller's `maxSummaryBytes`. */
+export function anchoredFactsExcerpt(prefix: readonly Message[], maximum: number): string {
+  if (prefix.length === 0 || maximum <= 0) return '';
+  const recentBudget = Math.floor(maximum * RECENT_SHARE);
+  const users = userSection(prefix, Math.floor(maximum * USER_SHARE));
+  const usersBytes = users === '' ? 0 : utf8Bytes(users) + 12;
+  const facts = factsSection(prefix, Math.floor(maximum * FACT_SHARE));
+  const factsBytes = facts === '' ? 0 : utf8Bytes(facts) + 12;
+  const anchors = anchorSection(prefix, Math.max(0, maximum - usersBytes - factsBytes - recentBudget - 24));
+  const anchorsBytes = anchors === '' ? 0 : utf8Bytes(anchors) + 12;
+  const recent = recentSection(prefix, Math.max(0, maximum - usersBytes - factsBytes - anchorsBytes - 12));
+  const sections = [users && `[users]\n${users}`, facts && `[facts]\n${facts}`, anchors && `[anchors]\n${anchors}`,
+    recent && `[recent]\n${recent}`];
+  return clipUtf8(sections.filter(Boolean).join('\n'), maximum);
 }
 
 export function anchoredExcerpt(prefix: readonly Message[], maximum: number): string {
