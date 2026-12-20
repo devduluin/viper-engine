@@ -52,6 +52,23 @@ export function messageFacts(message: Message, options: FactOptions = {}): reado
 
 interface Fact { readonly text: string; readonly source: number }
 
+/**
+ * Tokens of a tool call's arguments. `JSON.stringify` alone is not enough: it emits the JSON syntax (`{"path":
+ * "m10-6j4.txt"}`), so `path`, `os_read` and the punctuation become "tokens" that no fact ever contains, and the real
+ * argument is glued to its quotes. Walking the value instead keeps only what the model actually passed.
+ */
+function argumentTokens(value: unknown): readonly string[] {
+  const out: string[] = [];
+  const walk = (node: unknown): void => {
+    if (typeof node === 'string') { out.push(...tokensOf(node)); return; }
+    if (typeof node === 'number' || typeof node === 'boolean') { out.push(...tokensOf(String(node))); return; }
+    if (Array.isArray(node)) { for (const item of node) walk(item); return; }
+    if (node !== null && typeof node === 'object') { for (const item of Object.values(node)) walk(item); }
+  };
+  walk(value);
+  return out;
+}
+
 // summarizedPrefix binary-searches the byte allowance over the same prefix array: rank it once per scan mode.
 const factRankings = new WeakMap<readonly Message[], Map<string, readonly Fact[]>>();
 
@@ -96,7 +113,7 @@ function rankFacts(prefix: readonly Message[], options: FactOptions = {}): reado
     for (const message of prefix) {
       if (message.role !== 'assistant') continue;
       for (const call of message.toolCalls ?? []) {
-        callTokens.set(call.id, tokensOf(JSON.stringify(call.arguments)));
+        callTokens.set(call.id, argumentTokens(call.arguments));
       }
     }
   }
@@ -105,6 +122,7 @@ function rankFacts(prefix: readonly Message[], options: FactOptions = {}): reado
     if (message?.role !== 'tool') return [];
     return callTokens.get(message.toolCallId) ?? [];
   };
+  // `callTokens` stays empty unless `labels` is set, so `sourceTokens` returns [] and the order matches v4 exactly.
   return orderFacts(entries, asked, (fact) => pairs.has(fact), sourceTokens);
 }
 

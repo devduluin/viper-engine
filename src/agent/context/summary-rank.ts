@@ -70,6 +70,9 @@ export function discriminative(tokensByFact: readonly (readonly string[])[]): Re
  * Order: labelled pairs first (a bare number cannot answer "which file comes next"), then a pair whose own label the
  * request names, then a pair sharing a discriminative value token with the request, then how often the run restates the
  * fact, then recency, then text so the order is total.
+ *
+ * The order is deliberately free of a length tie-break: a shorter-fact preference was tried on the 55-hop fixture and
+ * moved a prose fact ahead of the `next:` pointers that answer the question, so it is not reinstated.
  */
 export function rankFacts(entries: readonly FactText[], asked: ReadonlySet<string>, labelOf: (fact: string) => boolean,
   sourceTokensOf?: (source: number) => readonly string[]): readonly FactText[] {
