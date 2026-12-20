@@ -18,9 +18,17 @@ function report(value: unknown): ContextReport {
     ...(recall === undefined || reason === undefined ? {} : { toolRecall: Object.freeze({ reason, targetTokens: integer(recall['targetTokens']) }) }),
     approximate: true, excludesProviderFraming: true, hasUnpricedMedia: row['hasUnpricedMedia'] };
 }
+const KNOWN_VERSIONS: ReadonlySet<number> = new Set([1, 2, 3, 4, 5]);
+
+export type CheckpointVersion = 1 | 2 | 3 | 4 | 5;
+
+function isKnownVersion(value: unknown): value is CheckpointVersion {
+  return typeof value === 'number' && KNOWN_VERSIONS.has(value);
+}
+
 export function parseContextCheckpoint(value: unknown): ContextCheckpoint {
   const row = parseJsonObject(value);
-  if ((row['version'] !== 1 && row['version'] !== 2 && row['version'] !== 3 && row['version'] !== 4) || typeof row['sourceDigest'] !== 'string' || !/^[a-f0-9]{64}$/.test(row['sourceDigest'])) throw new Error('Invalid context checkpoint');
+  if (!isKnownVersion(row['version']) || typeof row['sourceDigest'] !== 'string' || !/^[a-f0-9]{64}$/.test(row['sourceDigest'])) throw new Error('Invalid context checkpoint');
   if (typeof row['excerpt'] !== 'string' || new TextEncoder().encode(row['excerpt']).byteLength > 65536) throw new Error('Invalid context excerpt');
   return Object.freeze({ version: row['version'], conversationId: parseId('conversation', row['conversationId']), runId: parseId('run', row['runId']),
     preserveFromMessageId: parseId('message', row['preserveFromMessageId']), coveredMessages: integer(row['coveredMessages']),
