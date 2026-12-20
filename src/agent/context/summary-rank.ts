@@ -1,5 +1,5 @@
 /**
- * Fact ranking for summary v4/v5 (PLAN-KOMPAKSI). Deterministic and LLM-free: a checkpoint excerpt must stay
+ * Fact ranking for summary v4 (PLAN-KOMPAKSI). Deterministic and LLM-free: a checkpoint excerpt must stay
  * byte-stable across steps, so ranking may depend only on the prefix content, never on a sampled model reply.
  *
  * Measured on the 55-hop retention fixture: the questions ask about *early* positions (10, 25, 40) while a
@@ -19,7 +19,6 @@ export interface RankedFact extends FactText {
   readonly label: boolean;
   readonly labelAsked: boolean;
   readonly valueAsked: boolean;
-  readonly sourceAsked: boolean;
 }
 
 const TOKEN_SPLIT = /[^\p{L}\p{N}]+/u;
@@ -68,27 +67,25 @@ export function discriminative(tokensByFact: readonly (readonly string[])[]): Re
 
 /**
  * Order: labelled pairs first (a bare number cannot answer "which file comes next"), then a pair whose own label the
- * request names, then a pair sharing a discriminative value token with the request, then how often the run restates the
- * fact, then recency, then text so the order is total.
+ * request names, then a pair sharing a discriminative value token with the request, then recency, then text so the
+ * order is total.
  *
  * The order is deliberately free of a length tie-break: a shorter-fact preference was tried on the 55-hop fixture and
  * moved a prose fact ahead of the `next:` pointers that answer the question, so it is not reinstated.
  */
-export function rankFacts(entries: readonly FactText[], asked: ReadonlySet<string>, labelOf: (fact: string) => boolean,
-  sourceTokensOf?: (source: number) => readonly string[]): readonly FactText[] {
+export function rankFacts(entries: readonly FactText[], asked: ReadonlySet<string>,
+  labelOf: (fact: string) => boolean): readonly FactText[] {
   const rare = discriminative(entries.map(entry => tokensOf(entry.text)));
   const askedTokens = [...asked].filter(token => rare.has(token));
   const rows: RankedFact[] = entries.map(entry => {
     const label = labelOf(entry.text);
     const name = labelNameOf(entry.text);
     const tokens = tokensOf(entry.text);
-    const from = sourceTokensOf?.(entry.source) ?? [];
     return { text: entry.text, source: entry.source, restated: 1, label,
       labelAsked: label && name !== undefined && asked.has(name),
-      valueAsked: tokens.some(token => askedTokens.includes(token)),
-      sourceAsked: from.some(token => askedTokens.includes(token)) };
+      valueAsked: tokens.some(token => askedTokens.includes(token)) };
   });
-  rows.sort((a, b) => Number(b.label) - Number(a.label) || Number(b.sourceAsked) - Number(a.sourceAsked)
+  rows.sort((a, b) => Number(b.label) - Number(a.label)
     || Number(b.labelAsked) - Number(a.labelAsked)
     || Number(b.valueAsked) - Number(a.valueAsked) || b.source - a.source
     || (a.text < b.text ? -1 : a.text > b.text ? 1 : 0));

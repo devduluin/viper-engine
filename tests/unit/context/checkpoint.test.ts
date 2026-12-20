@@ -63,9 +63,10 @@ test('invalid serialized checkpoint versions/counters/digests fail validation', 
   const input = contextInput(); const checkpoint = prepareContext(input, SCRIPTED_CAPABILITIES, 0, policy).checkpoint;
   for (const invalid of [{ ...checkpoint, version: 6 }, { ...checkpoint, version: 0 }, { ...checkpoint, coveredMessages: -1 }, { ...checkpoint, sourceDigest: 'not-a-digest' },
     { ...checkpoint, report: { ...checkpoint.report, approximate: false } }]) assert.throws(() => parseContextCheckpoint(invalid));
-  // v4 (summary facts) and v5 (labelled facts) are real versions now, so they must round-trip instead of being rejected.
+  // v3 (anchors) and v4 (facts) are real versions, so they must round-trip instead of being rejected.
   assert.equal(parseContextCheckpoint({ ...checkpoint, version: 4 }).version, 4);
-  assert.equal(parseContextCheckpoint({ ...checkpoint, version: 5 }).version, 5);
+  // Summary v5 (labelled facts) was closed: its experiment never beat v4 on retention, so a stored v5 is now invalid.
+  assert.throws(() => parseContextCheckpoint({ ...checkpoint, version: 5 }), /Invalid context checkpoint/);
   assert.throws(() => prepareContext(input, SCRIPTED_CAPABILITIES, 0, policy, { ...checkpoint, coveredMessages: 999 }), /scope mismatch/);
 });
 

@@ -10,7 +10,7 @@ export interface ToolRecallReport {
 
 /** A bounded view of immutable history, never a replacement for execution/approval evidence. */
 export interface ContextCheckpoint {
-  readonly version: 1 | 2 | 3 | 4 | 5; readonly conversationId: ConversationId; readonly runId: RunId;
+  readonly version: 1 | 2 | 3 | 4; readonly conversationId: ConversationId; readonly runId: RunId;
   readonly preserveFromMessageId: MessageId; readonly coveredMessages: number;
   readonly sourceDigest: string; readonly excerpt: string;
   /** Rendering decisions for active-turn messages. The original history remains authoritative. */

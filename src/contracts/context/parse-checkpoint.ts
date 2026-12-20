@@ -18,9 +18,11 @@ function report(value: unknown): ContextReport {
     ...(recall === undefined || reason === undefined ? {} : { toolRecall: Object.freeze({ reason, targetTokens: integer(recall['targetTokens']) }) }),
     approximate: true, excludesProviderFraming: true, hasUnpricedMedia: row['hasUnpricedMedia'] };
 }
-const KNOWN_VERSIONS: ReadonlySet<number> = new Set([1, 2, 3, 4, 5]);
+const KNOWN_VERSIONS: ReadonlySet<number> = new Set([1, 2, 3, 4]);
 
-export type CheckpointVersion = 1 | 2 | 3 | 4 | 5;
+/** Persisted versions this build can still validate and resume. A stored checkpoint keeps whatever version wrote it,
+ * so one this build no longer supports (v5 labelled facts, closed) fails validation instead of silently resuming. */
+export type CheckpointVersion = 1 | 2 | 3 | 4;
 
 function isKnownVersion(value: unknown): value is CheckpointVersion {
   return typeof value === 'number' && KNOWN_VERSIONS.has(value);
