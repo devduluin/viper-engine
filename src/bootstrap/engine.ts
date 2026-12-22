@@ -53,7 +53,7 @@ export function createViperEngine(pool: SqlPool, options: ViperEngineOptions) {
     ...(options.onEvent === undefined ? {} : { onEvent: options.onEvent }),
     ...(options.contextEvidence === undefined ? {} : { contextEvidence: options.contextEvidence }),
     ...userMemoryOptions(pool, options.userMemory),
-    ...subAgentOptions(pool, options, clock), ...optional({ contextForModel: options.contextForModel }),
+    ...subAgentOptions(pool, options, clock), ...optional({ contextForModel: options.contextForModel, inheritContext: options.inheritContext }),
     ...(options.clientTools === undefined ? {} : { clientTools: createClientToolPort(pool, options.clientTools) }),
     ...(options.onDeliveryFailure === undefined ? {} : { onDeliveryFailure: options.onDeliveryFailure }),
   }, options.maxHistoryUserTurns);

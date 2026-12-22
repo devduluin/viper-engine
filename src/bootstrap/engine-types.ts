@@ -1,3 +1,4 @@
+import type { PriorRunIdentity } from '../contracts/state/checkpoints.js';
 import type { ClientToolRecord } from '../application/streaming/client-tools.js';
 export type { ClientToolRecord } from '../application/streaming/client-tools.js';
 import type { Clock, IdGenerator } from '../contracts/identity/ports.js';
@@ -55,6 +56,8 @@ export interface ViperEngineOptions {
   readonly context?: Partial<ContextBudget>;
   /** Per-model context budget, applied to each run for the model it is pinned to (see DurableDriverDependencies). */
   readonly contextForModel?: (model: { readonly provider?: string; readonly model: string }) => Partial<ContextBudget> | undefined;
+  /** Let a new run reuse the previous run's exact context view (provider prompt cache still warm); absent = every run starts fresh. */
+  readonly inheritContext?: (prior: PriorRunIdentity, now: number) => boolean;
   readonly contextEvidence?: ContextEvidenceProvider;
   /** Tools the user's client runs (e.g. read_page in the embed panel), offered only to runs that ask for them. */
   readonly clientTools?: ClientToolsConfig;

@@ -1,5 +1,5 @@
 import type { TrustedScope } from '../../contracts/identity/scope.js';
-import type { RunCheckpoint, CheckpointReader } from '../../contracts/state/checkpoints.js';
+import type { RunCheckpoint, CheckpointReader, PriorRunIdentity } from '../../contracts/state/checkpoints.js';
 import type { RunJournal } from '../../contracts/state/journal.js';
 import type { RunLeaseStore, RunClaim } from '../../contracts/state/leases.js';
 import type { RunStore } from '../../contracts/state/ports.js';
@@ -29,6 +29,11 @@ export interface DurableDriverDependencies extends RunLoopDependencies {
    * after the model is bound, and persisted with the run; it overrides the static configured budget.
    */
   readonly contextForModel?: (model: { readonly provider?: string; readonly model: string }) => Partial<import('../../contracts/context/budget.js').ContextBudget> | undefined;
+  /**
+   * Prompt-cache reuse across runs: accept the previous run's context (same cut, same rendering) for a new run in the
+   * same conversation. Only applied when provider and model match and the context still validates; absent = off.
+   */
+  readonly inheritContext?: (prior: PriorRunIdentity, now: number) => boolean;
   /** Sub-agents (PLAN-SUBAGENTS): absent = off. */
   readonly subAgents?: import('../../contracts/api/sub-agents.js').SubAgentOptions;
   /** Optional process-local cancellation subscription so active runs abort without waiting for the next heartbeat. */

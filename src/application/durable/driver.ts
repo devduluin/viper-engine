@@ -10,9 +10,10 @@ import { recover } from './recovery.js';
 import { continueRun, stop } from './continue.js';
 import type { DriverResult, DurableDriverDependencies } from './types.js';
 import type { RunClaim } from '../../contracts/state/leases.js';
+import type { PriorRunIdentity } from '../../contracts/state/checkpoints.js';
 import { isTerminalRunStatus } from '../../contracts/state/run-state.js';
 import { deliveryPlan } from './plan.js';
-import { contextPlan, resumeContext } from './context-state.js';
+import { contextPlan, inheritContext, resumeContext } from './context-state.js';
 import { countAskRequests } from '../../agent/runtime/ask-user.js';
 import { parseApprovalTtl } from '../runs/approval-ttl.js';
 import { takeSteering } from './steering.js';
@@ -79,7 +80,7 @@ export class DurableRunDriver {
 
   private async prepare(claim: RunClaim, guard: LeaseGuard): Promise<DurableSession> {
     const scope = scopeFromAuthenticatedIdentity(claim.owner);
-    const loaded = await this.deps.checkpoints.load(scope, claim.runId);
+    const loaded = await this.deps.checkpoints.load(scope, claim.runId, inheritOptions(this.deps));
     if (!loaded.ok) throw new JournalError(loaded.error.code);
     const delivery = await deliveryPlan(this.deps, scope, loaded.value, guard);
     const isolated = 'isolatedText' in delivery && delivery.isolatedText === true;
@@ -91,6 +92,7 @@ export class DurableRunDriver {
     const runDeps = await this.bindRunModel(state, loaded.value.execution !== undefined, guard.cancelled, claim.runId);
     const context = contextPlan(state, withModelContext(plan, this.deps, state, loaded.value.execution === undefined),
       loaded.value, guard.cancelled);
+    inheritContext(state, loaded.value, { ...context, scope, conversationId: claim.conversationId, runId: claim.runId }, { cancelled: guard.cancelled, isolated });
     const session = new DurableSession(claim, scope, runDeps, loaded.value, state, guard);
     await guard.refresh();
     await session.commit(loaded.value.run.status === 'queued' ? [{ kind: 'run_transition', input: {
@@ -123,6 +125,11 @@ export class DurableRunDriver {
     state.model = binding.model;
     return { ...this.deps, provider: binding.provider, model: binding.gateway };
   }
+}
+
+function inheritOptions(deps: DurableDriverDependencies) {
+  const accept = deps.inheritContext;
+  return accept === undefined ? {} : { inherit: (prior: PriorRunIdentity) => accept(prior, deps.clock.now()) };
 }
 
 function resumeInput(state: ReturnType<typeof initialState>) {

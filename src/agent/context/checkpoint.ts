@@ -12,8 +12,13 @@ export function assertContextCheckpoint(input: SummarySource, previous: ContextC
   const turns = historyTurns(input.history.messages, previous.preserveFromMessageId);
   if (turns.some(turn => turn.protected && turn.start < previous.coveredMessages)) throw new Error('Context checkpoint covers protected work');
   if (previous.coveredMessages > 0 && !turns.some(turn => turn.start === previous.coveredMessages)) throw new Error('Context checkpoint splits a turn');
-  assertSummarySource(input, previous, budget);
+  assertSummarySource(boundSource(input, previous), previous, budget);
   assertIntraTurn(input.history.messages.slice(previous.coveredMessages), previous.intraTurn ?? []);
+}
+
+/** The digest source of a checkpoint: its own run, or the run it was inherited from. */
+export function boundSource<T extends SummarySource>(input: T, previous: ContextCheckpoint | undefined): T {
+  return previous?.sourceRunId === undefined ? input : { ...input, sourceRunId: previous.sourceRunId };
 }
 
 function assertSummarySource(input: SummarySource, previous: ContextCheckpoint, budget: ContextBudget): void {

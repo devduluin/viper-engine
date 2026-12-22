@@ -35,6 +35,7 @@ export function parseContextCheckpoint(value: unknown): ContextCheckpoint {
   return Object.freeze({ version: row['version'], conversationId: parseId('conversation', row['conversationId']), runId: parseId('run', row['runId']),
     preserveFromMessageId: parseId('message', row['preserveFromMessageId']), coveredMessages: integer(row['coveredMessages']),
     sourceDigest: row['sourceDigest'], excerpt: row['excerpt'], report: Object.freeze(report(row['report'])),
+    ...(row['sourceRunId'] === undefined ? {} : { sourceRunId: parseId('run', row['sourceRunId']) }),
     ...(row['intraTurn'] === undefined ? {} : { intraTurn: intraTurn(row['intraTurn']) }) });
 }
 

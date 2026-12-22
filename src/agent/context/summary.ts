@@ -4,11 +4,12 @@ import { createFingerprint } from '../../shared/fingerprints/fingerprint.js';
 import { parseMessage } from '../../contracts/messages/parse-message.js';
 import { anchoredExcerpt, anchoredFactsExcerpt } from './summary-anchors.js';
 import { clipUtf8, evidence } from './summary-text.js';
-export type SummarySource = Pick<ContextInput, 'scope' | 'conversationId' | 'runId' | 'history'>;
+/** `sourceRunId` binds the digest to the run an inherited context came from. */
+export type SummarySource = Pick<ContextInput, 'scope' | 'conversationId' | 'runId' | 'history'> & { readonly sourceRunId?: ContextInput['runId'] };
 
 export function prefixDigest(input: SummarySource, prefix: readonly Message[]): string {
   const scope = { actorId: input.scope.actorId, appId: input.scope.appId, tenantId: input.scope.tenantId ?? null };
-  return createFingerprint({ scope, conversationId: input.conversationId, runId: input.runId, messages: prefix },
+  return createFingerprint({ scope, conversationId: input.conversationId, runId: input.sourceRunId ?? input.runId, messages: prefix },
     { domain: 'viper.context-prefix', version: '1' });
 }
 const clip = clipUtf8;

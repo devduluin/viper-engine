@@ -1,6 +1,6 @@
 import type { RunId } from '../../../contracts/identity/ids.js';
 import type { TrustedScope } from '../../../contracts/identity/scope.js';
-import type { CheckpointReader, RunCheckpoint, StoredMessage } from '../../../contracts/state/checkpoints.js';
+import type { CheckpointReader, InheritContext, PriorContext, RunCheckpoint, StoredMessage } from '../../../contracts/state/checkpoints.js';
 import { checkOwnership } from '../../../contracts/state/owner.js';
 import { stateConflict, stateOk } from '../../../contracts/state/result.js';
 import type { StateResult } from '../../../contracts/state/result.js';
@@ -14,6 +14,8 @@ import { withSnapshot } from './sql-client.js';
 import { parseJsonObject } from '../../../contracts/messages/json.js';
 import type { JsonObject } from '../../../contracts/messages/json.js';
 import { runUsage } from './run-usage.js';
+import { inheritedWindow, priorParameters } from './prior-context.js';
+import type { PriorRow } from './prior-context.js';
 
 const DEFAULT_MAX_MESSAGES = 10_000;
 
@@ -72,10 +74,12 @@ function executionState(row: unknown) {
 export function checkpointExtras(
   saved: { readonly revision: number; readonly state: JsonObject } | undefined,
   inheritedTools: readonly string[] | undefined,
+  priorContext?: PriorContext,
 ) {
   return {
     ...(saved === undefined ? {} : { execution: Object.freeze(saved) }),
     ...(inheritedTools === undefined ? {} : { inheritedTools }),
+    ...(priorContext === undefined ? {} : { priorContext }),
   };
 }
 
@@ -115,6 +119,23 @@ async function priorDiscoveryTools(tx: SqlQueryable, scope: TrustedScope, conver
   return firstInheritedTools(result.rows, raw => parseJsonObject(raw));
 }
 
+/** A run that already saved its own state never inherits again. */
+export function firstLoadOnly(saved: unknown, inherit: InheritContext | undefined): InheritContext | undefined {
+  return saved === undefined ? inherit : undefined;
+}
+
+async function priorRow(tx: SqlQueryable, scope: TrustedScope, conversationId: string, runId: RunId): Promise<PriorRow | undefined> {
+  const result = await tx.query(
+    `SELECT rc.state, floor(extract(epoch FROM r.updated_at) * 1000)::text AS ended_at FROM viper_engine.runs r
+     JOIN viper_engine.runtime_checkpoints rc ON rc.run_id = r.id
+     WHERE r.conversation_id = $1 AND r.id <> $2 AND r.actor_id = $3 AND r.app_id = $4 AND r.tenant_key = $5
+       AND r.status IN ('completed', 'partial', 'failed', 'cancelled')
+     ORDER BY r.created_at DESC, r.id DESC LIMIT 1`, priorParameters(scope, conversationId, runId));
+  if (result.rows.length === 0) return undefined;
+  const row = asRow(result.rows[0]);
+  return { state: parseJsonObject(row['state']), endedAt: Number(row['ended_at']) };
+}
+
 /**
  * Resume snapshot in one REPEATABLE READ transaction: run state, full conversation history,
  * the run's tool-call ledger and approvals, and the event cursor all reflect the same instant.
@@ -123,7 +144,7 @@ async function priorDiscoveryTools(tx: SqlQueryable, scope: TrustedScope, conver
 export class PostgresCheckpointReader implements CheckpointReader {
   constructor(private readonly pool: SqlPool, private readonly historyLimit?: number) {}
 
-  async load(scope: TrustedScope, runId: RunId, options: { readonly maxMessages?: number } = {}): Promise<StateResult<RunCheckpoint>> {
+  async load(scope: TrustedScope, runId: RunId, options: { readonly maxMessages?: number; readonly inherit?: InheritContext } = {}): Promise<StateResult<RunCheckpoint>> {
     const max = options.maxMessages ?? DEFAULT_MAX_MESSAGES;
     if (!Number.isSafeInteger(max) || max < 1 || max > 100000) throw new RangeError('Invalid message limit');
     return withSnapshot(this.pool, async tx => {
@@ -140,7 +161,9 @@ export class PostgresCheckpointReader implements CheckpointReader {
       const execution = await tx.query('SELECT revision, state FROM viper_engine.runtime_checkpoints WHERE run_id = $1', [runId]);
       const saved = executionState(execution.rows[0]);
       const inheritedTools = await priorDiscoveryTools(tx, scope, run.conversationId, runId, saved?.state['toolDiscovery'] === undefined);
-      const cutoff = await checkpointHistoryStart(tx, run.conversationId, runId, bubbleLimit, saved?.state);
+      const natural = await checkpointHistoryStart(tx, run.conversationId, runId, bubbleLimit, saved?.state);
+      const { cutoff, prior } = await inheritedWindow(tx, run.conversationId, { natural, limit: bubbleLimit },
+        firstLoadOnly(saved, options.inherit), () => priorRow(tx, scope, run.conversationId, runId));
       const messages = await tx.query(`SELECT ${MESSAGE_COLUMNS} FROM viper_engine.messages WHERE conversation_id = $1 AND position >= $2 ORDER BY position`, [run.conversationId, cutoff]);
       const calls = await tx.query(`SELECT ${TOOL_CALL_COLUMNS} FROM viper_engine.tool_calls WHERE run_id = $1 ORDER BY created_at, id LIMIT $2`, [runId, max + 1]);
       const approvals = await tx.query(`SELECT ${APPROVAL_COLUMNS} FROM viper_engine.approvals WHERE run_id = $1 ORDER BY created_at, id LIMIT $2`, [runId, max + 1]);
@@ -153,7 +176,7 @@ export class PostgresCheckpointReader implements CheckpointReader {
         toolCalls: Object.freeze(calls.rows.map(toolCallRecord)),
         approvals: Object.freeze(approvals.rows.map(approvalRecord)),
         lastEventSequence: integer(asRow(runRow.rows[0]), 'last_event_sequence'),
-        ...checkpointExtras(saved, inheritedTools),
+        ...checkpointExtras(saved, inheritedTools, prior),
       }));
     });
   }

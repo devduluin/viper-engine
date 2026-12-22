@@ -10,7 +10,8 @@ import type { ContextInput } from './assemble.js';
 import { estimateContextText } from './estimate.js';
 import { historyTurns } from './turns.js';
 import { prefixDigest, summarizedPrefix } from './summary.js';
-import { assertContextCheckpoint } from './checkpoint.js';
+import type { SummarySource } from './summary.js';
+import { assertContextCheckpoint, boundSource } from './checkpoint.js';
 import { assertMessageHistory } from '../../contracts/messages/history.js';
 import { withDiscoveryExchanges } from './transient.js';
 import { projectMedia } from './media.js';
@@ -46,7 +47,7 @@ function bulkHistoryAnchor(previous: ContextCheckpoint | undefined, messages: re
   if (lastUser === undefined || lastUser.id === preserve || preserve !== messages[0]?.id) return undefined;
   return lastUser.id;
 }
-function candidate(input: ContextInput, full: ModelRequest, historyView: readonly Message[], covered: number, budget: ContextBudget): Selection {
+function candidate(input: ContextInput & SummarySource, full: ModelRequest, historyView: readonly Message[], covered: number, budget: ContextBudget): Selection {
   const prefix = input.history.messages.slice(0, covered);
   const summary = summarizedPrefix(input, prefix, budget.maxSummaryBytes, summaryVersion(budget));
   const instructions = (input.instructions?.length ?? 0) + (input.evidence?.length ?? 0);
@@ -220,6 +221,7 @@ function assemble(input: ContextInput, full: ReturnType<typeof assembleContext>,
   const intraTurn = intraTurnPlan(selected.request.messages, input.history.messages);
   const checkpoint: ContextCheckpoint = Object.freeze({ version: summaryVersion(budget), conversationId: input.conversationId, runId: input.runId,
     preserveFromMessageId: preserve, coveredMessages: selected.covered, sourceDigest: selected.digest, excerpt: selected.excerpt,
+    ...(previous?.sourceRunId === undefined ? {} : { sourceRunId: previous.sourceRunId }),
     ...(intraTurn.length === 0 ? {} : { intraTurn }),
     report: Object.freeze({ inputMessages: full.request.messages.length, selectedMessages: request.messages.length, omittedMessages: selected.covered,
       beforeTokens: full.estimate.tokens, afterTokens: estimate.tokens, inputBytes: bytes(request), approximate: true,
@@ -229,8 +231,9 @@ function assemble(input: ContextInput, full: ReturnType<typeof assembleContext>,
 }
 
 /** Recency-first complete turns. Canonical history/ledger are never edited or replaced. */
-export function prepareContext(input: ContextInput, capabilities: ModelCapabilities, now: number, options: Partial<ContextBudget>,
+export function prepareContext(request: ContextInput, capabilities: ModelCapabilities, now: number, options: Partial<ContextBudget>,
   previous?: ContextCheckpoint, start?: MessageId, projection?: ProjectObservations, preserveWarmPrefix = true) {
+  const input = boundSource(request, previous);
   const budget = resolveContextBudget(options); const full = assembleContext(input, capabilities, now);
   if (previous !== undefined) assertContextCheckpoint(input, previous, budget);
   const recall = budget.toolRecallBytes === undefined ? undefined : toolRecallProjection(input.history.messages, budget.toolRecallBytes);

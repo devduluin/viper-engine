@@ -13,6 +13,8 @@ export interface ContextCheckpoint {
   readonly version: 1 | 2 | 3 | 4; readonly conversationId: ConversationId; readonly runId: RunId;
   readonly preserveFromMessageId: MessageId; readonly coveredMessages: number;
   readonly sourceDigest: string; readonly excerpt: string;
+  /** Run whose identity the digest is bound to when this context was inherited; absent = `runId`. Keeps the summary byte-identical. */
+  readonly sourceRunId?: RunId;
   /** Rendering decisions for active-turn messages. The original history remains authoritative. */
   readonly intraTurn?: readonly IntraTurnCompaction[];
   readonly report: ContextReport;
