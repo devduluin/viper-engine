@@ -21,9 +21,15 @@ test('versioned state round trips ceilings, deadline, recovery and tool reports,
   state.reports = [{
     id: parseId('tool_call', 'tc-1'), name: 'lookup', status: 'failed', failureCode: 'not_found', dispatchState: 'sent_or_unknown',
     tool: { connectionId: parseId('mcp_connection', 'conn'), serverId: parseId('mcp_server', 'srv'), name: 'lookup', definitionVersion: 'v1' },
+  }, {
+    // A read-only mark survives a restart (the outcome rule reads it); a checkpoint saved without it decodes as before.
+    id: parseId('tool_call', 'tc-2'), name: 'read', status: 'failed', failureCode: 'unknown', dispatchState: 'sent_or_unknown', readOnly: true,
+    tool: { connectionId: parseId('mcp_connection', 'conn'), serverId: parseId('mcp_server', 'srv'), name: 'read', definitionVersion: 'v1' },
   }];
   const encoded = encodeState(state);
   assert.deepEqual(decodeState(encoded), state);
+  assert.equal(decodeState(encoded).reports[1]?.readOnly, true);
+  assert.equal(decodeState(encoded).reports[0]?.readOnly, undefined);
   assert.equal(Object.isFrozen(encoded), true);
   for (const patch of [
     { version: 2 }, { modelCalls: -1 }, { maxModelCalls: 0 }, { phase: 'unrecognized' },

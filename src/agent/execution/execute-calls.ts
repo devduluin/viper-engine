@@ -55,6 +55,7 @@ async function settlePlan(plan: CallPlan, stopped: ExecutionStopReason | undefin
     message: outcomeMessage(context.nextMessageId(), call, outcome, plan.tool.untrustedOutput),
     report: report(call, status, { tool, dispatchState: 'sent_or_unknown',
       ...(outcome.status === 'success' ? {} : { failureCode: outcome.error.code }),
+      ...(plan.tool.definition.annotations?.readOnlyHint === true ? { readOnly: true as const } : {}),
     }),
     ...(dispatched.stopped === undefined ? {} : { stopped: dispatched.stopped }),
   };

@@ -71,7 +71,8 @@ function decodeReport(item: unknown): ToolCallReport {
   return { id: parseId('tool_call', report['id']), name: text(report['name']), status,
     ...(report['tool'] === undefined ? {} : { tool: parseToolRef(report['tool']) }),
     ...(report['failureCode'] === undefined ? {} : { failureCode: failureCode(report['failureCode'], status) }),
-    ...(report['dispatchState'] === undefined ? {} : { dispatchState: member(report['dispatchState'], DISPATCH_STATES) }) };
+    ...(report['dispatchState'] === undefined ? {} : { dispatchState: member(report['dispatchState'], DISPATCH_STATES) }),
+    ...(report['readOnly'] === true ? { readOnly: true as const } : {}) };
 }
 function savedStateFlags(value: JsonObject) {
   return { ...(value['modelFailureCode'] === undefined ? {} : { modelFailureCode: text(value['modelFailureCode']) }),

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { assertMessageHistory } from '../../../src/contracts/messages/history.js';
 import type { Message } from '../../../src/contracts/messages/message.js';
-import { callsOf, finalText, harness, run, StubMcp, success, toolError } from './harness.js';
+import { callsOf, finalText, harness, run, runtimeTool, StubMcp, success, toolError } from './harness.js';
 
 function fullHistory(h: ReturnType<typeof harness>, appended: readonly Message[]): readonly Message[] {
   return [...h.input.history.messages, ...appended];
@@ -103,6 +103,43 @@ test('a failed call that the same tool later retried successfully completes with
   const rejected = harness([callsOf(['c1', 'save', { text: 'a' }]), callsOf(['c2', 'save', { text: 'a' }]), finalText('Wrote')],
     new StubMcp(() => (rejects++ === 0 ? toolError('invalid_value') : success({ ok: true }))));
   assert.deepEqual([(await run(rejected)).status, 'ok'], ['completed', 'ok']);
+});
+
+const failure = (code: 'unknown' | 'permission' | 'timeout') =>
+  ({ status: 'error', content: [], error: { code, message: `fixture ${code}`, retryable: false } }) as const;
+const readTools = { input: { tools: [runtimeTool('read', 'read', true), runtimeTool('search', 'search', true), runtimeTool('save')] } };
+
+test('a failed read-only call is recovered by any later read-only success, never by a write or an environment failure', async () => {
+  // 2026-12-22 bench: a guessed path failed, a search found the data, the answer was right, yet the run ended partial.
+  const guess = harness([callsOf(['c1', 'read', { path: 'guess' }], ['c2', 'search', { q: 'x' }]), finalText('Found it')],
+    new StubMcp(request => request.tool.name === 'read' ? failure('unknown') : success({ hit: 1 })), readTools);
+  const recovered = await run(guess);
+  assert.deepEqual([recovered.status, recovered.reason], ['completed', 'recovered_tool_failures']);
+  assert.deepEqual(recovered.toolCalls.map(call => [call.status, call.readOnly]), [['failed', true], ['succeeded', true]]);
+  // Later step, different tool and arguments: still recovered.
+  const later = harness([callsOf(['c1', 'read', { path: 'guess' }]), callsOf(['c2', 'search', { q: 'x' }]), finalText('Found it')],
+    new StubMcp(request => request.tool.name === 'read' ? toolError() : success({ hit: 1 })), readTools);
+  assert.equal((await run(later)).status, 'completed');
+  // The failure stays in the evidence, and nothing recovers it when no read succeeds afterwards.
+  const lastFails = harness([callsOf(['c1', 'search', { q: 'x' }]), callsOf(['c2', 'read', { path: 'guess' }]), finalText('?')],
+    new StubMcp(request => request.tool.name === 'read' ? failure('unknown') : success({ hit: 1 })), readTools);
+  assert.deepEqual([(await run(lastFails)).status, 'ok'], ['partial', 'ok']);
+  // A write (not read-only) succeeding afterwards does not recover a read.
+  const writeAfter = harness([callsOf(['c1', 'read', { path: 'guess' }]), callsOf(['c2', 'save', { text: 'x' }]), finalText('Saved')],
+    new StubMcp(request => request.tool.name === 'read' ? failure('unknown') : success({ ok: true })), readTools);
+  assert.equal((await run(writeAfter)).status, 'partial');
+  // Environment failures of a read-only tool are not covered: permission and timeout stay partial.
+  for (const code of ['permission', 'timeout'] as const) {
+    const env = harness([callsOf(['c1', 'read', { path: 'secret' }], ['c2', 'search', { q: 'x' }]), finalText('Partly')],
+      new StubMcp(request => request.tool.name === 'read' ? failure(code) : success({ hit: 1 })), readTools);
+    assert.equal((await run(env)).status, 'partial', code);
+  }
+  // Without the read-only hint the old rule applies unchanged (failure code unknown is never recovered by another call).
+  const noHint = harness([callsOf(['c1', 'lookup', { id: 'a' }], ['c2', 'lookup', { id: 'b' }]), finalText('Half')],
+    new StubMcp(request => request.arguments['id'] === 'a' ? failure('unknown') : success({ ok: true })));
+  const plain = await run(noHint);
+  assert.equal(plain.status, 'partial');
+  assert.equal(plain.toolCalls[0]?.readOnly, undefined);
 });
 
 test('needs_input pauses without dispatch and records the question', async () => {

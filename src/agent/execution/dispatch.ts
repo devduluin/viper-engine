@@ -24,6 +24,8 @@ export interface ToolCallReport {
   readonly failureCode?: ToolFailureCode;
   /** A persisted intent may exist even when the gateway was never invoked. */
   readonly dispatchState?: 'not_sent' | 'sent_or_unknown';
+  /** The tool advertised readOnlyHint when it was dispatched: a failed call cannot have changed anything. */
+  readonly readOnly?: true;
 }
 
 export type ExecutionEvent =

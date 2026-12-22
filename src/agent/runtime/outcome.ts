@@ -48,15 +48,26 @@ function recoveredByLater(report: ToolCallReport, later: ToolCallReport, calls: 
     && laterCall.batch > failedCall.batch && laterCall.args === failedCall.args;
 }
 
+const READ_ONLY_RECOVERABLE: ReadonlySet<string> = new Set([...NO_EFFECT_CODES, 'unknown']);
+
+function recoveredByLaterRead(report: ToolCallReport, later: readonly ToolCallReport[]): boolean {
+  if (report.readOnly !== true || report.failureCode === undefined || !READ_ONLY_RECOVERABLE.has(report.failureCode)) return false;
+  return later.some(item => item.status === 'succeeded' && item.readOnly === true);
+}
+
 /**
  * Failed calls not recovered by the agent: a no-effect failure (see above) counts as recovered only when a
  * strictly later assistant step (not the same batch) succeeded with the same tool and exact canonical arguments.
+ * A failed read-only call (readOnlyHint) is recovered once any read-only call succeeded after it (2026-12-22 bench:
+ * a guessed file path failed, a grep or another read found the data, and the correct answer still ended `partial`).
+ * Failures of the environment (permission, authentication, connection, timeout, transport) are not covered by this.
  */
 function unrecoveredFailures(reports: readonly ToolCallReport[], history: readonly Message[]): number {
   const calls = callIndex(history);
   let unrecovered = 0;
   reports.forEach((report, index) => {
     if (report.status !== 'failed') return;
+    if (recoveredByLaterRead(report, reports.slice(index + 1))) return;
     const noEffect = report.failureCode !== undefined && NO_EFFECT_CODES.has(report.failureCode);
     if (!noEffect || !reports.slice(index + 1).some(later => recoveredByLater(report, later, calls))) unrecovered += 1;
   });
