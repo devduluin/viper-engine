@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { assertMessageHistory } from '../../../src/contracts/messages/history.js';
 import type { Message } from '../../../src/contracts/messages/message.js';
+import { parseId } from '../../../src/contracts/identity/ids.js';
 import { callsOf, finalText, harness, run, runtimeTool, StubMcp, success, toolError } from './harness.js';
 
 function fullHistory(h: ReturnType<typeof harness>, appended: readonly Message[]): readonly Message[] {
@@ -144,6 +145,16 @@ test('a failed read-only call is recovered by a read-only success in a later ste
   const plain = await run(noHint);
   assert.equal(plain.status, 'partial');
   assert.equal(plain.toolCalls[0]?.readOnly, undefined);
+  // readOnlyHint is the server's own claim: a read on another server cannot vouch for it.
+  const base = runtimeTool('search', 'search', true);
+  const serverB = parseId('mcp_server', 'server-b');
+  const connectionB = Object.freeze({ id: parseId('mcp_connection', 'connection-b'), serverId: serverB });
+  const foreign = { ...base, context: { ...base.context, connection: connectionB },
+    definition: { ...base.definition, ref: { ...base.definition.ref, connectionId: connectionB.id, serverId: serverB } } };
+  const otherServer = harness([callsOf(['c1', 'read', { path: 'guess' }]), callsOf(['c2', 'search', { q: 'x' }]), finalText('Found it')],
+    new StubMcp(request => request.tool.name === 'read' ? failure('unknown') : success({ hit: 1 })),
+    { input: { tools: [runtimeTool('read', 'read', true), foreign] } });
+  assert.equal((await run(otherServer)).status, 'partial');
 });
 
 test('needs_input pauses without dispatch and records the question', async () => {

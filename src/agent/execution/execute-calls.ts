@@ -49,16 +49,19 @@ async function settlePlan(plan: CallPlan, stopped: ExecutionStopReason | undefin
   const dispatched = await dispatchCall(plan, context);
   const { outcome } = dispatched;
   if (!dispatched.dispatched) return undispatched(call, dispatched, context);
-  const status = outcomeStatus(outcome);
-  const tool = plan.tool.definition.ref;
   return {
     message: outcomeMessage(context.nextMessageId(), call, outcome, plan.tool.untrustedOutput),
-    report: report(call, status, { tool, dispatchState: 'sent_or_unknown',
-      ...(outcome.status === 'success' ? {} : { failureCode: outcome.error.code }),
-      ...(plan.tool.definition.annotations?.readOnlyHint === true ? { readOnly: true as const } : {}),
-    }),
+    report: dispatchedReport(plan, outcome),
     ...(dispatched.stopped === undefined ? {} : { stopped: dispatched.stopped }),
   };
+}
+
+function dispatchedReport(plan: Extract<CallPlan, { kind: 'execute' }>, outcome: DispatchResult['outcome']): ToolCallReport {
+  const { definition } = plan.tool;
+  return report(plan.call, outcomeStatus(outcome), { tool: definition.ref, dispatchState: 'sent_or_unknown',
+    ...(outcome.status === 'success' ? {} : { failureCode: outcome.error.code }),
+    ...(definition.annotations?.readOnlyHint === true ? { readOnly: true as const } : {}),
+  });
 }
 
 function undispatched(call: ToolCall, result: DispatchResult, context: ExecutionContext): Settled {

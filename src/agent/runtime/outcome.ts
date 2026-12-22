@@ -53,11 +53,14 @@ const READ_ONLY_RECOVERABLE: ReadonlySet<string> = new Set([...NO_EFFECT_CODES, 
 function recoveredByLaterRead(report: ToolCallReport, later: readonly ToolCallReport[], calls: ReadonlyMap<string, CallEvidence>): boolean {
   if (report.readOnly !== true || report.failureCode === undefined || !READ_ONLY_RECOVERABLE.has(report.failureCode)) return false;
   const failedBatch = calls.get(report.id)?.batch;
-  if (failedBatch === undefined) return false;
-  // Only a reaction counts: a read in the same batch was sent before the agent saw the failure.
+  const server = report.tool?.serverId;
+  if (failedBatch === undefined || server === undefined) return false;
+  // Only a reaction counts: a read in the same batch was sent before the agent saw the failure. Only the same server's
+  // reads count: readOnlyHint is the server's own claim, so another server's read cannot vouch for it.
   return later.some(item => {
     const batch = calls.get(item.id)?.batch;
-    return item.status === 'succeeded' && item.readOnly === true && batch !== undefined && batch > failedBatch;
+    return item.status === 'succeeded' && item.readOnly === true && item.tool?.serverId === server
+      && batch !== undefined && batch > failedBatch;
   });
 }
 
@@ -65,7 +68,7 @@ function recoveredByLaterRead(report: ToolCallReport, later: readonly ToolCallRe
  * Failed calls not recovered by the agent: a no-effect failure (see above) counts as recovered only when a
  * strictly later assistant step (not the same batch) succeeded with the same tool and exact canonical arguments.
  * A failed read-only call (readOnlyHint) is recovered once a read-only call succeeded in a strictly later step, i.e. as
- * a reaction to the failure (2026-12-22 bench: a guessed file path failed, a grep or another read found the data, and
+ * a reaction to the failure, from the same MCP server (2026-12-22 bench: a guessed file path failed, a grep or another read found the data, and
  * the correct answer still ended `partial`). A read sent in the same batch as the failure does not count.
  * Failures of the environment (permission, authentication, connection, timeout, transport) are not covered by this.
  */
