@@ -24,6 +24,7 @@ test('versioned state round trips ceilings, deadline, recovery and tool reports,
   }, {
     // A read-only mark survives a restart (the outcome rule reads it); a checkpoint saved without it decodes as before.
     id: parseId('tool_call', 'tc-2'), name: 'read', status: 'failed', failureCode: 'unknown', dispatchState: 'sent_or_unknown', readOnly: true,
+    recovery: { notExecuted: true, checks: ['check-a'] },
     tool: { connectionId: parseId('mcp_connection', 'conn'), serverId: parseId('mcp_server', 'srv'), name: 'read', definitionVersion: 'v1' },
   }];
   const encoded = encodeState(state);

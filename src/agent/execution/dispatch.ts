@@ -7,6 +7,7 @@ import { parseMcpToolOutcome } from '../../contracts/mcp/parse-outcome.js';
 import type { CallPlan } from './plan-call.js';
 import type { CallRejection } from './plan-call.js';
 import type { RuntimeTool } from './tool-catalog.js';
+import type { RecoveryEvidence } from './recovery-evidence.js';
 import type { ToolCall, ToolResultMessage } from '../../contracts/messages/message.js';
 import type { RunBudget } from '../policies/budget.js';
 import type { RunControl } from '../policies/control.js';
@@ -26,6 +27,8 @@ export interface ToolCallReport {
   readonly dispatchState?: 'not_sent' | 'sent_or_unknown';
   /** The tool advertised readOnlyHint when it was dispatched: a failed call cannot have changed anything. */
   readonly readOnly?: true;
+  /** The server's own evidence on whether a failure had an effect or which verification it reports. */
+  readonly recovery?: RecoveryEvidence;
 }
 
 export type ExecutionEvent =

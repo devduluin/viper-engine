@@ -5,6 +5,7 @@ import { dispatchCall, outcomeStatus } from './dispatch.js';
 import type { CallPlan, PlanDependencies } from './plan-call.js';
 import { planCall } from './plan-call.js';
 import { outcomeMessage, rejectionMessage } from './result-message.js';
+import { recoveryEvidence } from './recovery-evidence.js';
 import type { ExecutionStopReason } from '../policies/limits.js';
 
 export interface ExecutionContext extends DispatchContext, PlanDependencies {
@@ -58,9 +59,11 @@ async function settlePlan(plan: CallPlan, stopped: ExecutionStopReason | undefin
 
 function dispatchedReport(plan: Extract<CallPlan, { kind: 'execute' }>, outcome: DispatchResult['outcome']): ToolCallReport {
   const { definition } = plan.tool;
+  const recovery = recoveryEvidence(outcome);
   return report(plan.call, outcomeStatus(outcome), { tool: definition.ref, dispatchState: 'sent_or_unknown',
     ...(outcome.status === 'success' ? {} : { failureCode: outcome.error.code }),
     ...(definition.annotations?.readOnlyHint === true ? { readOnly: true as const } : {}),
+    ...(recovery === undefined ? {} : { recovery }),
   });
 }
 

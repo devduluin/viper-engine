@@ -65,6 +65,24 @@ function recoveredByLaterRead(report: ToolCallReport, later: readonly ToolCallRe
 }
 
 /**
+ * Recovery proven by the tool server itself (2026-12-23: 36 shell calls in 14 days were refused before running, and
+ * "tests failed, code fixed, same tests passed" also ended partial). Only strictly later steps on the same server count:
+ * - a call that was refused before running anything: any later success, i.e. the agent went on another way;
+ * - a failed verification: every check it reported must pass later. A success without that check ID proves nothing
+ *   (`npm test | tail` exits 0 while tests fail), so the server must not label such a call.
+ */
+function recoveredByEvidence(report: ToolCallReport, later: readonly ToolCallReport[], calls: ReadonlyMap<string, CallEvidence>): boolean {
+  const failedBatch = calls.get(report.id)?.batch;
+  const server = report.tool?.serverId;
+  if (report.recovery === undefined || failedBatch === undefined || server === undefined) return false;
+  const reactions = later.filter(item => item.status === 'succeeded' && item.tool?.serverId === server
+    && (calls.get(item.id)?.batch ?? -1) > failedBatch);
+  if (report.recovery.notExecuted === true) return reactions.length > 0;
+  const passed = new Set(reactions.flatMap(item => item.recovery?.checks ?? []));
+  return report.recovery.checks?.every(check => passed.has(check)) ?? false;
+}
+
+/**
  * Failed calls not recovered by the agent: a no-effect failure (see above) counts as recovered only when a
  * strictly later assistant step (not the same batch) succeeded with the same tool and exact canonical arguments.
  * A failed read-only call (readOnlyHint) is recovered once a read-only call succeeded in a strictly later step, i.e. as
@@ -77,9 +95,10 @@ function unrecoveredFailures(reports: readonly ToolCallReport[], history: readon
   let unrecovered = 0;
   reports.forEach((report, index) => {
     if (report.status !== 'failed') return;
-    if (recoveredByLaterRead(report, reports.slice(index + 1), calls)) return;
+    const later = reports.slice(index + 1);
+    if (recoveredByLaterRead(report, later, calls) || recoveredByEvidence(report, later, calls)) return;
     const noEffect = report.failureCode !== undefined && NO_EFFECT_CODES.has(report.failureCode);
-    if (!noEffect || !reports.slice(index + 1).some(later => recoveredByLater(report, later, calls))) unrecovered += 1;
+    if (!noEffect || !later.some(item => recoveredByLater(report, item, calls))) unrecovered += 1;
   });
   return unrecovered;
 }

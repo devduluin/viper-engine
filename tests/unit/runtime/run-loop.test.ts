@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { assertMessageHistory } from '../../../src/contracts/messages/history.js';
 import type { Message } from '../../../src/contracts/messages/message.js';
+import type { JsonObject } from '../../../src/contracts/messages/json.js';
+import type { McpToolOutcome } from '../../../src/contracts/mcp/outcome.js';
 import { parseId } from '../../../src/contracts/identity/ids.js';
 import { callsOf, finalText, harness, run, runtimeTool, StubMcp, success, toolError } from './harness.js';
 
@@ -155,6 +157,41 @@ test('a failed read-only call is recovered by a read-only success in a later ste
     new StubMcp(request => request.tool.name === 'read' ? failure('unknown') : success({ hit: 1 })),
     { input: { tools: [runtimeTool('read', 'read', true), foreign] } });
   assert.equal((await run(otherServer)).status, 'partial');
+});
+
+const withEvidence = (outcome: McpToolOutcome, recovery: JsonObject): McpToolOutcome =>
+  ({ ...outcome, privateMeta: { envelope: { _meta: { 'viper/recovery': recovery } } } });
+const shellRun = async (steps: readonly McpToolOutcome[], batched = false) => {
+  const ids = steps.map((_, index): [string, string, JsonObject] => [`c${index}`, 'shell', { n: index }]);
+  const replies = batched ? [callsOf(...ids)] : ids.map(id => callsOf(id));
+  const stop = await run(harness([...replies, finalText('Done')], new StubMcp(request => steps[Number(request.arguments['n'])]!),
+    { input: { tools: [runtimeTool('shell')] } }));
+  return stop.status;
+};
+
+test('a call refused before running is recovered by a later success, never by the same batch or by nothing', async () => {
+  const refused = withEvidence(failure('unknown'), { notExecuted: true });
+  assert.equal(await shellRun([refused, success({ ok: true })]), 'completed');
+  assert.equal(await shellRun([refused, success({ ok: true })], true), 'partial');
+  assert.equal(await shellRun([success({ ok: true }), refused]), 'partial');
+  assert.equal(await shellRun([refused]), 'failed');
+  // The same failure without the server's evidence may have had an effect.
+  assert.equal(await shellRun([failure('unknown'), success({ ok: true })]), 'partial');
+  assert.equal(await shellRun([withEvidence(failure('unknown'), { notExecuted: 'yes' }), success({ ok: true })]), 'partial');
+});
+
+test('a failed verification is recovered only when every check it reported passes in a later step', async () => {
+  const failed = (...checks: string[]) => withEvidence(failure('unknown'), { checks });
+  const passed = (...checks: string[]) => withEvidence(success({ ok: true }), { checks });
+  assert.equal(await shellRun([failed('test'), passed('test')]), 'completed');
+  assert.equal(await shellRun([failed('test', 'lint'), passed('test'), passed('lint')]), 'completed');
+  assert.equal(await shellRun([failed('test', 'lint'), passed('test')]), 'partial');
+  assert.equal(await shellRun([failed('test'), passed('build')]), 'partial');
+  // `npm test | tail` succeeds while tests fail: a success without the check ID proves nothing.
+  assert.equal(await shellRun([failed('test'), success({ ok: true })]), 'partial');
+  // It broke again after passing.
+  assert.equal(await shellRun([failed('test'), passed('test'), failed('test')]), 'partial');
+  assert.equal(await shellRun([failed('test'), passed('test')], true), 'partial');
 });
 
 test('needs_input pauses without dispatch and records the question', async () => {

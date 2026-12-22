@@ -10,6 +10,7 @@ import type { BudgetState } from '../../agent/policies/budget-state.js';
 import { resolveRunLimits } from '../../agent/policies/limits.js';
 import type { RunLimits } from '../../agent/policies/limits.js';
 import { parseToolFailureCode } from '../../contracts/state/tool-rejection.js';
+import { parseRecoveryEvidence } from '../../agent/execution/recovery-evidence.js';
 import { mcpToolKey, type McpToolRef } from '../../contracts/mcp/identity.js';
 import { savedContext } from './context-state.js';
 import type { DurableContextState } from './context-state.js';
@@ -67,12 +68,14 @@ function parseToolRef(value: unknown): McpToolRef {
 }
 function decodeReport(item: unknown): ToolCallReport {
   const report = parseJsonObject(item);
+  const recovery = parseRecoveryEvidence(report['recovery']);
   const status = member(report['status'], STATUSES);
   return { id: parseId('tool_call', report['id']), name: text(report['name']), status,
     ...(report['tool'] === undefined ? {} : { tool: parseToolRef(report['tool']) }),
     ...(report['failureCode'] === undefined ? {} : { failureCode: failureCode(report['failureCode'], status) }),
     ...(report['dispatchState'] === undefined ? {} : { dispatchState: member(report['dispatchState'], DISPATCH_STATES) }),
-    ...(report['readOnly'] === true ? { readOnly: true as const } : {}) };
+    ...(report['readOnly'] === true ? { readOnly: true as const } : {}),
+    ...(recovery === undefined ? {} : { recovery }) };
 }
 function savedStateFlags(value: JsonObject) {
   return { ...(value['modelFailureCode'] === undefined ? {} : { modelFailureCode: text(value['modelFailureCode']) }),
