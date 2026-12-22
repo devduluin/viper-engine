@@ -53,6 +53,21 @@ test('a single user request can exceed the proactive target without being shorte
   assert.deepEqual(result.request.messages.at(-1), source);
 });
 
+test('an unreachable soft target relaxes in steps instead of sending the whole history up to the model window', () => {
+  // Two recent turns alone exceed the target, so no cut can meet it; the older 60 turns must still be dropped.
+  const recent = [user('recent-user', 'evidence '.repeat(6000)), assistant('recent-answer', 'noted'), user('active-user', 'Current task')];
+  const messages: Message[] = [...oldHistory(60, 6000), ...recent];
+  const policy = { windowTokens: 1_000_000, compactAtTokens: 12_000, maxInputBytes: 4_000_000, maxSummaryBytes: 2048, recentTurns: 2, framingReserveTokens: 512 };
+  const uncut = prepareContext(contextInput(messages), SCRIPTED_CAPABILITIES, 0, { ...policy, compactAtTokens: 999_999 });
+  const first = prepareContext(contextInput(messages), SCRIPTED_CAPABILITIES, 0, policy);
+  assert.equal(uncut.checkpoint.coveredMessages, 0);
+  assert.ok(first.checkpoint.coveredMessages > 0, 'old turns are summarized');
+  assert.ok(first.estimate.tokens < uncut.estimate.tokens / 3, `${first.estimate.tokens} vs ${uncut.estimate.tokens}`);
+  assert.deepEqual(first.request.messages.slice(-3), recent, 'recent turns stay verbatim');
+  const next = prepareContext(contextInput([...messages, assistant('step-0', 'small step')]), SCRIPTED_CAPABILITIES, 0, policy, first.checkpoint);
+  assert.deepEqual(next.request.messages.slice(0, first.request.messages.length), first.request.messages, 'cached prefix unchanged');
+});
+
 test('warm-cache hysteresis avoids starting an index-1 cut mid-run on large-window models for modest growth', () => {
   const history: Message[] = [...oldHistory(16, 1200), user('active-user', 'Compare architectures')];
   const policy = { windowTokens: 1_000_000, compactAtTokens: 12_000, maxInputBytes: 4_000_000, maxSummaryBytes: 2048, recentTurns: 2, framingReserveTokens: 512 };

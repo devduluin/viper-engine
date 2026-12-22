@@ -187,18 +187,46 @@ function compactColdHistory(history: readonly Message[], selection: Selection, p
   return fit(request, budget) ? { ...selection, request } : selection;
 }
 
+/** Growth per step when the soft target cannot be reached. */
+const TARGET_STEP = 1.5;
+/** A gentle view (nothing but old plain tool output shortened) is kept while it stays within this multiple of the target. */
+const GENTLE_FACTOR = 2;
+type Fit = (raw: ModelRequest, budget: ContextBudget) => boolean;
+type Attempt = (limit: ContextBudget, aggressive: boolean, warm?: ContextBudget) => Selection | undefined;
+
+/**
+ * The soft target can be unreachable (large recent turns, a big output reserve). Falling straight back to the model window
+ * then sent the whole history, because everything fits there (2026-12-23: 745k tokens against a 90k target). Relax the
+ * target in steps instead and take the first one that fits.
+ */
+function relaxedSelection(budget: ContextBudget, target: number, attempt: Attempt): Selection | undefined {
+  for (let limit = Math.ceil(target * TARGET_STEP); limit < budget.windowTokens; limit = Math.ceil(limit * TARGET_STEP)) {
+    const selected = attempt({ ...budget, windowTokens: limit }, false);
+    if (selected !== undefined) return selected;
+  }
+  return undefined;
+}
+
+function aboveTarget(gentle: Selection, budget: ContextBudget, target: number, fit: Fit, attempt: Attempt): Selection {
+  const near = { ...budget, windowTokens: Math.min(budget.windowTokens, target * GENTLE_FACTOR) };
+  return fit(gentle.request, near) ? gentle : relaxedSelection(budget, target, attempt) ?? gentle;
+}
+
 function chooseSelection(input: ContextInput, full: ModelRequest, budget: ContextBudget, preserve: MessageId,
-  fit: (raw: ModelRequest, budget: ContextBudget) => boolean, previous: ContextCheckpoint | undefined, preserveWarmPrefix: boolean): Selection {
+  fit: Fit, previous: ContextCheckpoint | undefined, preserveWarmPrefix: boolean): Selection {
   const target = budget.compactAtTokens;
   const warm = warmPrefixLimit(budget, previous, preserveWarmPrefix, full.maxOutputTokens);
   const proactive = target === undefined ? budget : { ...budget, windowTokens: target };
-  const initial = initialSelection(input, full, budget, preserve, proactive, fit, previous);
-  const compacted = initial ?? (target === undefined ? undefined : select(input, full, preserve, proactive, fit, previous, false, warm));
+  const attempt: Attempt = (limit, aggressive, warmLimit) => select(input, full, preserve, limit, fit, previous, aggressive, warmLimit);
+  const compacted = initialSelection(input, full, budget, preserve, proactive, fit, previous)
+    ?? (target === undefined ? undefined : attempt(proactive, false, warm));
   if (compacted !== undefined) return compacted;
-  const selected = select(input, full, preserve, budget, fit, previous, true);
+  const selected = attempt(budget, true);
   if (selected === undefined) throw new BudgetExceeded('context_input_limit');
-  return previous === undefined && budget.inheritedHistoryTokens !== undefined && target !== undefined
+  if (target === undefined) return selected;
+  const gentle = previous === undefined && budget.inheritedHistoryTokens !== undefined
     ? compactColdHistory(input.history.messages, selected, preserve, budget, proactive, fit) : selected;
+  return aboveTarget(gentle, budget, target, fit, attempt);
 }
 
 function recallBudget(budget: ContextBudget, recall: ReturnType<typeof toolRecallProjection>): { budget: ContextBudget; report?: ToolRecallReport } {
