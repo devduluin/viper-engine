@@ -50,16 +50,23 @@ function recoveredByLater(report: ToolCallReport, later: ToolCallReport, calls: 
 
 const READ_ONLY_RECOVERABLE: ReadonlySet<string> = new Set([...NO_EFFECT_CODES, 'unknown']);
 
-function recoveredByLaterRead(report: ToolCallReport, later: readonly ToolCallReport[]): boolean {
+function recoveredByLaterRead(report: ToolCallReport, later: readonly ToolCallReport[], calls: ReadonlyMap<string, CallEvidence>): boolean {
   if (report.readOnly !== true || report.failureCode === undefined || !READ_ONLY_RECOVERABLE.has(report.failureCode)) return false;
-  return later.some(item => item.status === 'succeeded' && item.readOnly === true);
+  const failedBatch = calls.get(report.id)?.batch;
+  if (failedBatch === undefined) return false;
+  // Only a reaction counts: a read in the same batch was sent before the agent saw the failure.
+  return later.some(item => {
+    const batch = calls.get(item.id)?.batch;
+    return item.status === 'succeeded' && item.readOnly === true && batch !== undefined && batch > failedBatch;
+  });
 }
 
 /**
  * Failed calls not recovered by the agent: a no-effect failure (see above) counts as recovered only when a
  * strictly later assistant step (not the same batch) succeeded with the same tool and exact canonical arguments.
- * A failed read-only call (readOnlyHint) is recovered once any read-only call succeeded after it (2026-12-22 bench:
- * a guessed file path failed, a grep or another read found the data, and the correct answer still ended `partial`).
+ * A failed read-only call (readOnlyHint) is recovered once a read-only call succeeded in a strictly later step, i.e. as
+ * a reaction to the failure (2026-12-22 bench: a guessed file path failed, a grep or another read found the data, and
+ * the correct answer still ended `partial`). A read sent in the same batch as the failure does not count.
  * Failures of the environment (permission, authentication, connection, timeout, transport) are not covered by this.
  */
 function unrecoveredFailures(reports: readonly ToolCallReport[], history: readonly Message[]): number {
@@ -67,7 +74,7 @@ function unrecoveredFailures(reports: readonly ToolCallReport[], history: readon
   let unrecovered = 0;
   reports.forEach((report, index) => {
     if (report.status !== 'failed') return;
-    if (recoveredByLaterRead(report, reports.slice(index + 1))) return;
+    if (recoveredByLaterRead(report, reports.slice(index + 1), calls)) return;
     const noEffect = report.failureCode !== undefined && NO_EFFECT_CODES.has(report.failureCode);
     if (!noEffect || !reports.slice(index + 1).some(later => recoveredByLater(report, later, calls))) unrecovered += 1;
   });

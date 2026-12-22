@@ -109,17 +109,21 @@ const failure = (code: 'unknown' | 'permission' | 'timeout') =>
   ({ status: 'error', content: [], error: { code, message: `fixture ${code}`, retryable: false } }) as const;
 const readTools = { input: { tools: [runtimeTool('read', 'read', true), runtimeTool('search', 'search', true), runtimeTool('save')] } };
 
-test('a failed read-only call is recovered by any later read-only success, never by a write or an environment failure', async () => {
+test('a failed read-only call is recovered by a read-only success in a later step, never by a write or an environment failure', async () => {
   // 2026-12-22 bench: a guessed path failed, a search found the data, the answer was right, yet the run ended partial.
-  const guess = harness([callsOf(['c1', 'read', { path: 'guess' }], ['c2', 'search', { q: 'x' }]), finalText('Found it')],
+  // Later step, different tool and arguments: recovered.
+  const later = harness([callsOf(['c1', 'read', { path: 'guess' }]), callsOf(['c2', 'search', { q: 'x' }]), finalText('Found it')],
     new StubMcp(request => request.tool.name === 'read' ? failure('unknown') : success({ hit: 1 })), readTools);
-  const recovered = await run(guess);
+  const recovered = await run(later);
   assert.deepEqual([recovered.status, recovered.reason], ['completed', 'recovered_tool_failures']);
   assert.deepEqual(recovered.toolCalls.map(call => [call.status, call.readOnly]), [['failed', true], ['succeeded', true]]);
-  // Later step, different tool and arguments: still recovered.
-  const later = harness([callsOf(['c1', 'read', { path: 'guess' }]), callsOf(['c2', 'search', { q: 'x' }]), finalText('Found it')],
-    new StubMcp(request => request.tool.name === 'read' ? toolError() : success({ hit: 1 })), readTools);
-  assert.equal((await run(later)).status, 'completed');
+  const notFound = harness([callsOf(['c1', 'read', { path: 'guess' }]), callsOf(['c2', 'read', { path: 'right' }]), finalText('Found it')],
+    new StubMcp(request => request.arguments['path'] === 'guess' ? toolError() : success({ hit: 1 })), readTools);
+  assert.equal((await run(notFound)).status, 'completed');
+  // A read in the same batch was sent before the agent saw the failure: it is not a reaction, the run stays partial.
+  const sameBatch = harness([callsOf(['c1', 'read', { path: 'guess' }], ['c2', 'search', { q: 'x' }]), finalText('Found it')],
+    new StubMcp(request => request.tool.name === 'read' ? failure('unknown') : success({ hit: 1 })), readTools);
+  assert.deepEqual([(await run(sameBatch)).status, 'ok'], ['partial', 'ok']);
   // The failure stays in the evidence, and nothing recovers it when no read succeeds afterwards.
   const lastFails = harness([callsOf(['c1', 'search', { q: 'x' }]), callsOf(['c2', 'read', { path: 'guess' }]), finalText('?')],
     new StubMcp(request => request.tool.name === 'read' ? failure('unknown') : success({ hit: 1 })), readTools);
@@ -130,7 +134,7 @@ test('a failed read-only call is recovered by any later read-only success, never
   assert.equal((await run(writeAfter)).status, 'partial');
   // Environment failures of a read-only tool are not covered: permission and timeout stay partial.
   for (const code of ['permission', 'timeout'] as const) {
-    const env = harness([callsOf(['c1', 'read', { path: 'secret' }], ['c2', 'search', { q: 'x' }]), finalText('Partly')],
+    const env = harness([callsOf(['c1', 'read', { path: 'secret' }]), callsOf(['c2', 'search', { q: 'x' }]), finalText('Partly')],
       new StubMcp(request => request.tool.name === 'read' ? failure(code) : success({ hit: 1 })), readTools);
     assert.equal((await run(env)).status, 'partial', code);
   }
