@@ -6,8 +6,8 @@ import { parseJsonValue } from '../../../contracts/messages/json.js';
 import { canonicalJson } from '../../../shared/fingerprints/canonical-json.js';
 
 const REPLAY_DOMAIN = 'viper.model.anthropic.assistant_turn';
-// v3: rolling prefix digest. Keys only live in this process's memory, so a version change only costs cache misses.
-const REPLAY_VERSION = '3';
+// v4: no run id (see requestDigest). Keys only live in this process's memory, so a version change only costs cache misses.
+const REPLAY_VERSION = '4';
 const KEY_HEADER = `viper-fingerprint\0${canonicalJson([REPLAY_DOMAIN, REPLAY_VERSION])}\0`;
 const PREFIX_SEED = sha256(`${KEY_HEADER}prefix\0`);
 
@@ -17,11 +17,16 @@ function sha256(...parts: readonly string[]): string {
   return hash.digest('hex');
 }
 
-/** Request fields shared by every assistant turn of one request; encoded once (tools can be large). */
+/**
+ * Request fields shared by every assistant turn of one request; encoded once (tools can be large).
+ * The run id is left out on purpose: the next run of a conversation starts on the previous run's exact view, and dropping
+ * its thinking there changed the prefix, so every user message rewrote the prompt cache (measured 2026-12-24: 1.4M of 6.7M
+ * cache-write tokens in a day). Scope, conversation, model, tools and the whole message prefix (with ids) still have to match.
+ */
 function requestDigest(request: ModelRequest): string {
   return sha256(KEY_HEADER, 'request\0', canonicalJson({
     scope: { actorId: request.scope.actorId, appId: request.scope.appId, tenantId: request.scope.tenantId ?? null },
-    conversationId: request.conversationId, runId: request.runId, model: request.model,
+    conversationId: request.conversationId, model: request.model,
     tools: request.tools, responseSchema: request.responseSchema ?? null,
   }));
 }

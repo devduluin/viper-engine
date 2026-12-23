@@ -11,10 +11,24 @@ import { testScope } from '../../support/agent/setup.js';
 import { FakeAnthropic } from '../../support/anthropic/fake-api.js';
 import { modelRequest, modelUser } from '../../support/anthropic/request.js';
 
-test('thinking replay cannot cross actor, app, tenant, conversation, run, model or history prefix', async () => {
+test('the next run of the same conversation replays thinking on an identical prefix, so the prompt cache stays valid', async () => {
+  const thinking = { type: 'thinking' as const, thinking: 'EARLIER_RUN', signature: 'sig-1' };
+  const fake = new FakeAnthropic([
+    { blocks: [thinking, { type: 'text', text: 'Common answer' }] }, { blocks: [{ type: 'text', text: 'Done' }] },
+  ]);
+  const gateway = fake.gateway();
+  assert.equal((await gateway.generate(modelRequest())).ok, true);
+  const assistant = parseMessage({ id: 'assistant', role: 'assistant', content: [{ type: 'text', text: 'Common answer' }] });
+  const follow = parseMessage({ id: 'follow', role: 'user', content: [{ type: 'text', text: 'Continue' }] });
+  assert.equal((await gateway.generate(modelRequest([modelUser, assistant, follow], { runId: parseId('run', 'next') }))).ok, true);
+  assert.match(JSON.stringify(fake.bodies[1]), /EARLIER_RUN.*sig-1/);
+});
+
+test('thinking replay cannot cross actor, app, tenant, conversation, model, tools or history prefix', async () => {
   const variations = [
     { scope: testScope('other') }, { scope: testScope('actor-a', 'other') }, { scope: testScope('actor-a', 'app-a', 'tenant') },
-    { conversationId: parseId('conversation', 'other') }, { runId: parseId('run', 'other') }, { model: 'claude-sonnet-5-5' },
+    { conversationId: parseId('conversation', 'other') }, { model: 'claude-sonnet-5-5' },
+    { tools: [{ name: 'other_tool', inputSchema: { type: 'object' } }] },
   ];
   for (const variant of [...variations, {}]) {
     const fake = new FakeAnthropic([
