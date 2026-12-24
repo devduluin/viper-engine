@@ -36,7 +36,7 @@ export type { RunJournal, JournalCommand } from './contracts/state/journal.js';
 export type { RunCheckpoint, CheckpointReader, MessageStore } from './contracts/state/checkpoints.js';
 export { createViperEngine } from './bootstrap/engine.js';
 export type { ViperEngineOptions } from './bootstrap/engine-types.js';
-export { parseConfiguredModelConfig, createConfiguredModelBinding } from './bootstrap/configured-model.js';
+export { parseConfiguredModelConfig, createConfiguredModelBinding, withCompactTools } from './bootstrap/configured-model.js';
 export { runEffortFromDatabase } from './bootstrap/model.js';
 export type { RunEffortLookup } from './bootstrap/model.js';
 export type { AnthropicToolSearchOptions, AnthropicToolSearchReplay, CompactToolsOptions } from './bootstrap/configured-model.js';

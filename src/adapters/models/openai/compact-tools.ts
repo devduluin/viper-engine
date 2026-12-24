@@ -5,10 +5,10 @@ import type { ModelRequest, ModelToolDefinition } from '../../../contracts/model
 import { isObject, toolSignature } from './tool-signature.js';
 
 /**
- * Chat Completions endpoints have no deferred tools: every schema is paid on every call, and adding one mid-run changes the
+ * Most provider APIs have no deferred tools: every schema is paid on every call, and adding one mid-run changes the
  * tool list and drops the prompt cache of the whole conversation. Here only the common tools are sent in full. The others are
  * listed as one-line signatures inside a single dispatcher tool whose text stays the same while tools are discovered.
- * The translation lives in this adapter only: the engine, its approvals and its history always see the real tool name.
+ * The translation lives in the model adapters only: the engine, its approvals and its history always see the real tool name.
  */
 export interface CompactToolsOptions {
   /** Tools sent with their full schema; matches the exact name or the part after the source prefix (`os__`). */
@@ -116,5 +116,6 @@ export function planCompactTools(request: ModelRequest, options: CompactToolsOpt
     return message.role === 'tool' && tools !== undefined ? announced(message, tools) : message;
   });
   const tools = [...request.tools.filter(tool => eager(tool.name)), dispatcher(compact.filter(tool => !introduced.has(tool.name)))];
-  return { request: { ...request, messages, tools }, original: message => originals.get(message.id) ?? message, restore };
+  const stable = request.stableToolCount === undefined ? {} : { stableToolCount: tools.length };
+  return { request: { ...request, messages, tools, ...stable }, original: message => originals.get(message.id) ?? message, restore };
 }

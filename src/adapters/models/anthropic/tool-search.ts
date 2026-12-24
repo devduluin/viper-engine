@@ -24,7 +24,7 @@ export interface NativeSearchPlan {
   readonly localResults: ReadonlyMap<string, readonly BetaToolReferenceBlockParam[]>;
 }
 
-function eligible(request: ModelRequest) {
+export function nativeSearchEligible(request: ModelRequest) {
   return NATIVE_SEARCH_MODELS.has(request.model) && request.tools.length >= 30 &&
     request.tools.some(tool => tool.name === TOOL_SEARCH_NAME) &&
     !request.tools.some(tool => tool.name === NATIVE_TOOL_SEARCH.name);
@@ -86,7 +86,7 @@ function pendingSearchTurn(request: ModelRequest): string | undefined {
 }
 
 export async function planNativeSearch(request: ModelRequest, options: AnthropicToolSearchOptions | undefined): Promise<NativeSearchPlan | undefined> {
-  if (options === undefined || !eligible(request)) return undefined;
+  if (options === undefined || !nativeSearchEligible(request)) return undefined;
   const visible = new Set(request.tools.map(tool => tool.name));
   const eager = new Set([TOOL_SEARCH_NAME, ...options.eagerNames]);
   const deferred = new Set([...visible].filter(name => !eager.has(name)));

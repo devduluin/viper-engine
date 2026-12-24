@@ -7,7 +7,10 @@ import { createOpenAIModelGateway, parseOpenAIModelConfig } from './openai-model
 import { processDeltas } from '../application/streaming/delta-bus.js';
 import { withDeltaPublishing } from './streaming-model.js';
 import type { OpenAIModelConfig } from './openai-model.js';
+import { nativeSearchEligible } from '../adapters/models/anthropic/tool-search.js';
 import type { AnthropicToolSearchOptions } from '../adapters/models/anthropic/tool-search.js';
+import { withCompactTools } from '../adapters/models/compact-gateway.js';
+export { withCompactTools } from '../adapters/models/compact-gateway.js';
 import type { CompactToolsOptions } from '../adapters/models/openai/compact-tools.js';
 export type { CompactToolsOptions } from '../adapters/models/openai/compact-tools.js';
 export type { AnthropicToolSearchOptions } from '../adapters/models/anthropic/tool-search.js';
@@ -32,7 +35,11 @@ export function parseConfiguredModelConfig(env: Readonly<Record<string, string |
 /** Resolve each run's effort for adapters that support it. */
 export function createConfiguredModelBinding(config: ConfiguredModel, clock: Clock, runEffort?: RunEffortLookup,
   toolSearch?: AnthropicToolSearchOptions, compactTools?: CompactToolsOptions): EngineModel {
-  const gateway = config.provider === 'anthropic' ? createModelGateway(config, clock, runEffort, toolSearch) : createOpenAIModelGateway(config, clock, runEffort, compactTools);
+  // Claude models with native tool search defer the same tools themselves; every other model gets the compact list.
+  const gateway = config.provider === 'anthropic'
+    ? withCompactTools(createModelGateway(config, clock, runEffort, toolSearch), compactTools,
+      request => toolSearch !== undefined && nativeSearchEligible(request))
+    : createOpenAIModelGateway(config, clock, runEffort, compactTools);
   // Live answer text for the SSE stream of the same process (message.delta); never changes run results.
   return Object.freeze({ provider: config.provider, model: config.model, gateway: withDeltaPublishing(gateway, processDeltas, clock) });
 }
