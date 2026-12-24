@@ -74,11 +74,12 @@ export function createOpenAIModelGateway(config: OpenAIModelConfig, clock: Clock
   return new OpenAIModelGateway({
     api: client.chat.completions, clock,
     settings,
-    ...(qwenFlash && runEffort !== undefined ? { resolveSettings: async (request: { readonly runId: string }) => {
+    ...((qwenFlash || config.compatibility === 'qwen') && runEffort !== undefined ? { resolveSettings: async (request: { readonly runId: string }) => {
       // Same as the Anthropic gateway: a failed effort lookup falls back to the configured settings.
       const effort = await runEffort(request.runId).catch(() => undefined);
       if (effort === undefined) return settings;
-      return { ...settings, thinking: qwenFlashThinking(effort) };
+      // qwen3.7-flash takes a thinking budget; other DashScope chat models take the standard effort field.
+      return qwenFlash ? { ...settings, thinking: qwenFlashThinking(effort) } : { ...settings, reasoningEffort: effort };
     } } : {}),
   });
 }
@@ -93,7 +94,7 @@ function isGeminiEndpoint(baseUrl: string | undefined): boolean {
 }
 
 function requestSettings(config: OpenAIModelConfig): OpenAIRequestSettings {
-  if (config.compatibility === 'qwen') return { tokenParameter: 'max_tokens', structuredOutput: false } as const;
+  if (config.compatibility === 'qwen') return { tokenParameter: 'max_tokens', structuredOutput: false, replayReasoning: true } as const;
   if (config.compatibility === 'ollama') return { tokenParameter: 'max_tokens' } as const;
   return {
     ...(config.reasoningEffort === undefined ? {} : { reasoningEffort: config.reasoningEffort }),

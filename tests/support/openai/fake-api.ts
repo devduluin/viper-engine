@@ -4,6 +4,7 @@ import type { OpenAIRequestSettings } from '../../../src/adapters/models/openai/
 import { TestClock } from '../agent/identity.js';
 
 export interface FakeChatTurn {
+  readonly reasoning?: readonly string[];
   readonly text?: readonly string[];
   readonly toolCalls?: readonly {
     readonly id: string; readonly name: string; readonly argumentFragments: readonly string[]; readonly emptyContinuationIds?: boolean;
@@ -37,6 +38,7 @@ export function chatStreamBody(turn: FakeChatTurn): string {
   const finish = turn.finishReason ?? ((turn.toolCalls?.length ?? 0) > 0 ? 'tool_calls' : 'stop');
   return [
     chunk({ role: 'assistant', content: '' }),
+    ...(turn.reasoning ?? []).map(reasoning_content => chunk({ reasoning_content })),
     ...(turn.text ?? []).map(text => chunk({ content: text })),
     ...(turn.refusal === undefined ? [] : [chunk({ refusal: turn.refusal })]),
     ...toolChunks(turn),
