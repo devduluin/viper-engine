@@ -24,6 +24,11 @@ export function qwenFlashThinking(effort: 'low' | 'medium' | 'high') {
   return effort === 'low' ? { enabled: false } : { enabled: true, budget: effort === 'medium' ? 1024 : 4096 };
 }
 
+/** GLM on DashScope accepts only low, high and max (a 400 otherwise): medium keeps the provider default there. */
+function dashscopeEffort(model: string, effort: 'low' | 'medium' | 'high'): Pick<OpenAIRequestSettings, 'reasoningEffort'> {
+  return effort === 'medium' && model.startsWith('glm-') ? {} : { reasoningEffort: effort };
+}
+
 function required(env: Environment, key: string): string {
   const value = env[key]?.trim();
   if (value === undefined || value.length === 0) throw new Error(`${key} is required for the openai provider`);
@@ -79,7 +84,7 @@ export function createOpenAIModelGateway(config: OpenAIModelConfig, clock: Clock
       const effort = await runEffort(request.runId).catch(() => undefined);
       if (effort === undefined) return settings;
       // qwen3.7-flash takes a thinking budget; other DashScope chat models take the standard effort field.
-      return qwenFlash ? { ...settings, thinking: qwenFlashThinking(effort) } : { ...settings, reasoningEffort: effort };
+      return qwenFlash ? { ...settings, thinking: qwenFlashThinking(effort) } : { ...settings, ...dashscopeEffort(config.model, effort) };
     } } : {}),
   });
 }

@@ -77,7 +77,10 @@ test('the chosen effort reaches every DashScope chat model and a failed lookup s
     await createOpenAIModelGateway({ ...config, compatibility: 'qwen' }, clock, high).generate(request);
     await createOpenAIModelGateway({ ...config, compatibility: 'qwen' }, clock, async () => { throw new Error('database unavailable'); }).generate(request);
     await createOpenAIModelGateway({ ...config, compatibility: 'ollama' }, clock, high).generate(request);
-    assert.deepEqual(bodies.map(body => body['reasoning_effort']), ['high', undefined, undefined]);
+    for (const effort of ['medium', 'high'] as const) {
+      await createOpenAIModelGateway({ ...config, model: 'glm-5.4', compatibility: 'qwen' }, clock, async () => effort).generate({ ...request, model: 'glm-5.4' });
+    }
+    assert.deepEqual(bodies.map(body => body['reasoning_effort']), ['high', undefined, undefined, undefined, 'high']);
     assert.equal(bodies[0]?.['enable_thinking'], undefined);
   } finally {
     globalThis.fetch = original;
