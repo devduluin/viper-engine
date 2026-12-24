@@ -41,6 +41,7 @@ export async function connectMcp(owner: McpContext, config: McpTransportConfig, 
   });
   const gateway = new SdkMcpGateway(owner, session, catalog, { clock: options.clock, requestTimeoutMs: options.requestTimeoutMs,
     ...(options.authorize === undefined ? {} : { authorize: options.authorize }),
+    ...(config.kind === 'streamable_http' && config.forwardRunId === true ? { forwardRunId: true } : {}),
   });
   return Object.freeze({ gateway, catalog, session, close: () => session.close() });
 }

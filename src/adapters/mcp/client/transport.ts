@@ -26,6 +26,8 @@ export type McpTransportConfig =
     readonly kind: 'streamable_http';
     readonly url: string;
     readonly headers?: Readonly<Record<string, string>>;
+    /** Sends the run id as `_meta` on tools/call. For the host's own server only; off by default so third parties never see it. */
+    readonly forwardRunId?: boolean;
   };
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);

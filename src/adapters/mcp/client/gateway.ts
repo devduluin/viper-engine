@@ -27,7 +27,11 @@ export interface SdkGatewayOptions {
   readonly authorize?: () => Promise<void>;
   readonly clock: Clock;
   readonly requestTimeoutMs: number;
+  readonly forwardRunId?: boolean;
 }
+
+/** `_meta` key carrying the calling run to the host's own MCP server. */
+export const RUN_ID_META_KEY = 'viper/runId';
 
 /**
  * McpGateway over one initialized SDK session owned by one scope and connection.
@@ -83,7 +87,8 @@ export class SdkMcpGateway implements McpGateway {
         if (revision !== this.catalog.revision) return notDispatched('not_found');
         sent = true;
         const raw = await this.session.client.request({
-          method: 'tools/call', params: { name: request.tool.name, arguments: request.arguments },
+          method: 'tools/call', params: { name: request.tool.name, arguments: request.arguments,
+            ...(this.options.forwardRunId === true ? { _meta: { [RUN_ID_META_KEY]: request.runId } } : {}) },
         }, CallToolResultSchema, {
           ...this.requestOptions(bounded),
           // A long tool sends nothing while it works and the HTTP transport cuts an idle body at 300 s.
