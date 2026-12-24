@@ -6,6 +6,8 @@ import type {
   ModelCallOptions, ModelCapabilities, ModelGateway, ModelRequest, ModelResult, ModelStreamEvent,
 } from '../../../contracts/models/gateway.js';
 import { assertModelCallOptions, assertModelRequest } from '../../../contracts/models/request-validation.js';
+import { planCompactTools } from './compact-tools.js';
+import type { CompactPlan, CompactToolsOptions } from './compact-tools.js';
 import { modelFailureFrom } from './errors.js';
 import { interpretCompletion, usageFrom } from './from-response.js';
 import { ReasoningReplayCache } from './reasoning-replay.js';
@@ -31,6 +33,7 @@ export interface OpenAIGatewayOptions {
   readonly settings: OpenAIRequestSettings;
   readonly requestTimeoutMs?: number;
   readonly resolveSettings?: (request: ModelRequest) => Promise<OpenAIRequestSettings>;
+  readonly compactTools?: CompactToolsOptions;
 }
 
 export const OPENAI_CAPABILITIES: ModelCapabilities = Object.freeze({
@@ -69,6 +72,8 @@ async function relay(chunk: ChatCompletionChunk, id: ModelCallId, tools: Map<num
   await relayToolCalls(delta, id, tools, onEvent);
 }
 
+const unchanged = (request: ModelRequest): CompactPlan => ({ request, original: message => message, restore: call => call });
+
 /**
  * ModelGateway over OpenAI Chat Completions (also usable with compatible endpoints via the
  * client's base URL). Always streams; provider failures come back as `ok: false`.
@@ -93,9 +98,11 @@ export class OpenAIModelGateway implements ModelGateway {
     try {
       const settings = await this.options.resolveSettings?.(request) ?? this.options.settings;
       const replay = settings.replayReasoning === true;
-      const params = toOpenAIParams(request, settings, replay ? message => this.reasoning.recall(request, message) : undefined);
+      const wire = planCompactTools(request, this.options.compactTools) ?? unchanged(request);
+      const params = toOpenAIParams(wire.request, settings,
+        replay ? message => this.reasoning.recall(request, wire.original(message)) : undefined);
       const { completion, usage, reasoning } = await this.call(params, request, options, now);
-      const result = interpretCompletion(completion);
+      const result = interpretCompletion(completion, wire.restore);
       if (replay && result.ok && result.decision.kind === 'tool_calls') {
         this.reasoning.remember(request, { toolCalls: result.decision.calls }, reasoning);
       }

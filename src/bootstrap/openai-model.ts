@@ -1,5 +1,6 @@
 import OpenAI from 'openai';
 import { OpenAIModelGateway } from '../adapters/models/openai/gateway.js';
+import type { CompactToolsOptions } from '../adapters/models/openai/compact-tools.js';
 import type { OpenAIReasoningEffort, OpenAIRequestSettings } from '../adapters/models/openai/to-request.js';
 import type { Clock } from '../contracts/identity/ports.js';
 import type { RunEffortLookup } from './model.js';
@@ -69,7 +70,8 @@ export function parseOpenAIModelConfig(env: Environment): OpenAIModelConfig {
   });
 }
 
-export function createOpenAIModelGateway(config: OpenAIModelConfig, clock: Clock, runEffort?: RunEffortLookup): OpenAIModelGateway {
+export function createOpenAIModelGateway(config: OpenAIModelConfig, clock: Clock, runEffort?: RunEffortLookup,
+  compactTools?: CompactToolsOptions): OpenAIModelGateway {
   const client = new OpenAI({
     apiKey: config.apiKey, maxRetries: config.maxRetries, ...(config.baseUrl === undefined ? {} : { baseURL: config.baseUrl }),
   });
@@ -78,7 +80,7 @@ export function createOpenAIModelGateway(config: OpenAIModelConfig, clock: Clock
   const settings = qwenFlash ? { ...requestSettings(config), tokenParameter: 'max_tokens' as const } : requestSettings(config);
   return new OpenAIModelGateway({
     api: client.chat.completions, clock,
-    settings,
+    settings, ...(compactTools === undefined ? {} : { compactTools }),
     ...((qwenFlash || config.compatibility === 'qwen') && runEffort !== undefined ? { resolveSettings: async (request: { readonly runId: string }) => {
       // Same as the Anthropic gateway: a failed effort lookup falls back to the configured settings.
       const effort = await runEffort(request.runId).catch(() => undefined);

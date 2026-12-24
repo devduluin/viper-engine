@@ -3,6 +3,7 @@ import type { CompletionUsage } from 'openai/resources/completions';
 import { parseModelDecision } from '../../../contracts/models/decision.js';
 import type { ModelDecision } from '../../../contracts/models/decision.js';
 import type { ModelFailure, ModelFailureCode } from '../../../contracts/models/gateway.js';
+import type { WireCall } from './compact-tools.js';
 import type { ModelUsage } from '../../../contracts/models/usage.js';
 import { parseModelUsage } from '../../../contracts/models/usage.js';
 
@@ -30,10 +31,10 @@ export function usageFrom(usage: CompletionUsage | null | undefined): ModelUsage
   });
 }
 
-function toolCalls(message: ChatCompletion.Choice['message']): unknown[] {
+function toolCalls(message: ChatCompletion.Choice['message'], restore: (call: WireCall) => WireCall): WireCall[] {
   return (message.tool_calls ?? []).map(call => {
     if (call.type !== 'function') throw new Error('Unsupported tool call type');
-    return { id: call.id, name: call.function.name, arguments: JSON.parse(call.function.arguments) as unknown };
+    return restore({ id: call.id, name: call.function.name, arguments: JSON.parse(call.function.arguments) as unknown });
   });
 }
 
@@ -49,13 +50,13 @@ function stopped(choice: ChatCompletion.Choice): Interpretation | undefined {
   return undefined;
 }
 
-function toDecision(calls: { readonly name: string; readonly arguments: unknown }[], content: readonly { type: 'text'; text: string }[]): ModelDecision {
+function toDecision(calls: readonly WireCall[], content: readonly { type: 'text'; text: string }[]): ModelDecision {
   return calls.length > 0
     ? parseModelDecision({ kind: 'tool_calls', calls, content })
     : parseModelDecision({ kind: 'final', content });
 }
 
-export function interpretCompletion(completion: ChatCompletion): Interpretation {
+export function interpretCompletion(completion: ChatCompletion, restore: (call: WireCall) => WireCall = call => call): Interpretation {
   const choice = completion.choices[0];
   if (choice === undefined || completion.choices.length !== 1) return failed('invalid_response', 'Model returned an unexpected number of choices');
   const failure = stopped(choice);
@@ -63,7 +64,7 @@ export function interpretCompletion(completion: ChatCompletion): Interpretation 
   const content = choice.message.content === null || choice.message.content.length === 0
     ? [] : [{ type: 'text' as const, text: choice.message.content }];
   try {
-    const calls = toolCalls(choice.message) as { readonly name: string; readonly arguments: unknown }[];
+    const calls = toolCalls(choice.message, restore);
     if ((calls.length > 0) !== (choice.finish_reason === 'tool_calls')) return failed('invalid_response', 'Model completion reason and tool calls disagree');
     return { ok: true, decision: toDecision(calls, content) };
   } catch {
