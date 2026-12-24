@@ -80,6 +80,6 @@ test('nothing changes without the option, without tool search, or for a short to
 test('signatures keep required marks, choices, lists and nested objects', () => {
   assert.equal(toolSignature({ name: 't', inputSchema: { type: 'object', required: ['a'], properties: {
     a: { enum: ['x', 'y'] }, b: { type: 'array', items: { type: 'string' } }, c: { anyOf: [{ type: 'string' }, { type: 'number' }] },
-    d: { type: 'object', properties: { e: { type: 'boolean' } } } } } }),
-  't{a:"x"|"y", b?:string[], c?:string|number, d?:{e?:boolean}}');
+    d: { type: 'object', properties: { e: { type: 'boolean' } } }, f: { type: 'integer', minimum: 1, maximum: 50 }, g: { type: 'number', minimum: 0 } } } }),
+  't{a:"x"|"y", b?:string[], c?:string|number, d?:{e?:boolean}, f?:integer(1..50), g?:number(0..)}');
 });

@@ -11,9 +11,16 @@ function arrayOf(items: unknown, depth: number): string {
   return item.includes('|') ? `(${item})[]` : `${item}[]`;
 }
 
-function plainType(type: unknown): string {
+/** Limits of a number, because a value outside them costs a refused call: `integer(1..50)`. */
+function range(schema: Readonly<Record<string, unknown>>): string {
+  const low = schema['minimum'], high = schema['maximum'];
+  return typeof low !== 'number' && typeof high !== 'number' ? '' : `(${typeof low === 'number' ? low : ''}..${typeof high === 'number' ? high : ''})`;
+}
+
+function plainType(schema: Readonly<Record<string, unknown>>): string {
+  const type = schema['type'];
   if (Array.isArray(type)) return type.join('|');
-  return typeof type === 'string' ? type : 'any';
+  return typeof type === 'string' ? `${type}${range(schema)}` : 'any';
 }
 
 function typeOf(schema: unknown, depth: number): string {
@@ -24,7 +31,7 @@ function typeOf(schema: unknown, depth: number): string {
   if (Array.isArray(union)) return union.map(item => typeOf(item, depth)).join('|');
   if (schema['type'] === 'array') return arrayOf(schema['items'], depth);
   if (isObject(schema['properties'])) return depth >= MAX_DEPTH ? 'object' : fields(schema, depth + 1);
-  return plainType(schema['type']);
+  return plainType(schema);
 }
 
 function fields(schema: Readonly<Record<string, unknown>>, depth: number): string {
