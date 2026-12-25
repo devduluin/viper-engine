@@ -68,7 +68,10 @@ export async function recover(session: DurableSession): Promise<'unknown' | unde
       at: session.deps.clock.now(), outcome: 'failed', failureCode: 'unknown',
       usage: { source: 'unavailable', inputTokens: null, outputTokens: null, totalTokens: null } } }]);
   }
-  if (session.checkpoint.toolCalls.some(row => row.status === 'dispatching' || row.status === 'unknown')) {
+  // An `unknown` call whose result message is stored was already reported to the model, which went on from there. Stopping
+  // on it again would end the run without an answer at the next delivery (approval, yield) after any tool timeout.
+  const unanswered = new Set<string>(pendingFor(session).map(call => call.id));
+  if (session.checkpoint.toolCalls.some(row => row.status === 'dispatching' || (row.status === 'unknown' && unanswered.has(row.id)))) {
     await session.commit(settlePending(session, false));
     return 'unknown';
   }

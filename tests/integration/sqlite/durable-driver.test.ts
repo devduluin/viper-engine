@@ -211,3 +211,52 @@ test('durable checkpoint preserves output_limit retry count and 4x output boost 
     } finally { await reopened.end(); }
   } finally { await pool.end(); await rm(dir, { recursive: true, force: true }); }
 });
+
+/** Every call needs approval; the first dispatch is lost (timeout), so the run is delivered again after an `unknown` outcome. */
+async function afterLostCall(second: { readonly count: number }, frames: readonly ModelResult[]) {
+  const dir = await mkdtemp(path.join(process.cwd(), 'sqlite-unknown-'));
+  const pool = new SqlitePool({ engine: path.join(dir, 'engine.db') });
+  try {
+    await setup(pool);
+    const reader = new SqliteCheckpointReader(pool);
+    const model = new ScriptedModel([callsOf(['lost', 'lookup', { count: 1 }]), callsOf(['next', 'lookup', second]), ...frames].map(result => ({ result })), clock);
+    const mcp = new StubMcp(call => {
+      if (Reflect.get(Object(call.arguments), 'count') === 1) throw new Error('timeout after dispatch');
+      return success({ done: true });
+    });
+    const runner = createSqliteDurableRunDriver(pool, { model, mcp, clock, ids, validator: acceptAll,
+      policy: { decide: () => 'requires_approval' }, provider: 'scripted', leaseMs: 3000, heartbeatMs: 300,
+      configure: async scope => ({ model: 'scripted-test', maxModelCalls: 8, maxOutputTokens: 100, limits: { maxDurationMs: 15000 },
+        tools: [{ alias: 'lookup', context: { scope, connection: { id: tool.connectionId, serverId: tool.serverId } },
+          definition: { ref: tool, inputSchema: { type: 'object' } } }] }) });
+    let result = await runner.runOnce('unknown-worker');
+    for (let turn = 0; turn < 2 && result.kind === 'settled' && result.status === 'waiting_for_approval'; turn++) {
+      const saved = await reader.load(owner, runId);
+      assert.ok(saved.ok);
+      const approval = saved.value.approvals.find(item => item.status === 'pending');
+      assert.ok(approval);
+      assert.ok((await new SqliteApprovalStore(pool).decide(owner, approval.id, { to: 'accepted', expectedRevision: approval.revision, at: clock.now(), events: [] })).ok);
+      assert.ok((await new SqliteRunStore(pool).wake(owner, runId, { expectedRevision: saved.value.run.revision, at: clock.now(), events: [] })).ok);
+      result = await runner.runOnce('unknown-worker');
+    }
+    const final = await reader.load(owner, runId);
+    assert.ok(final.ok);
+    return { result, calls: mcp.calls.map(call => call.arguments), last: final.value.history.at(-1) };
+  } finally { await pool.end(); await rm(dir, { recursive: true, force: true }); }
+}
+
+test('a run whose tool outcome was unknown still answers after a later approval, and ends partial', async () => {
+  const { result, calls, last } = await afterLostCall({ count: 2 }, [finalText('Checked the state instead')]);
+  assert.deepEqual(calls, [{ count: 1 }, { count: 2 }]);
+  assert.equal(last?.role, 'assistant');
+  assert.deepEqual(last?.content, [{ type: 'text', text: 'Checked the state instead' }]);
+  assert.ok(result.kind === 'settled');
+  assert.deepEqual([result.status, result.reason], ['partial', 'unknown_outcome']);
+});
+
+test('the same call with an unknown outcome is not dispatched again after an approval', async () => {
+  const { result, calls } = await afterLostCall({ count: 1 }, [finalText('Not reached or not repeated')]);
+  assert.deepEqual(calls, [{ count: 1 }]);
+  assert.ok(result.kind === 'settled');
+  assert.deepEqual([result.status, result.reason], ['partial', 'unknown_outcome']);
+});
