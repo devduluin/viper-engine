@@ -8,13 +8,15 @@ export function utf8Bytes(text: string): number {
 
 /** UTF8 byte prefix without splitting a Unicode code point. Excerpts never fetch media references. */
 export function clipUtf8(text: string, maximum: number): string {
-  let result = ''; let size = 0;
-  for (const point of text) {
-    const bytes = utf8Bytes(point);
-    if (size + bytes > maximum) break;
-    result += point; size += bytes;
+  if (text.length * 3 <= maximum) return text;
+  let end = 0; let size = 0;
+  while (end < text.length) {
+    const point = text.codePointAt(end)!;
+    size += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4; // a lone surrogate encodes as U+FFFD: 3 bytes
+    if (size > maximum) break;
+    end += point < 0x10000 ? 1 : 2;
   }
-  return result;
+  return text.slice(0, end);
 }
 
 export function messageContent(message: Message): string {

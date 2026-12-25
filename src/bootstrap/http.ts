@@ -48,6 +48,7 @@ export function createEngineHttpServer(pool: SqlPool, options: EngineHttpOptions
     cursors, eventReplay: options.stream !== false,
     authorizeServer: (scope, id) => withDeadline(() => options.authorizeServer(scope, id), { operationName: 'server authorization', timeoutMs: 10000 }),
     onCancelRun: runId => cancelHubFor(pool).emitCancel(runId),
+    onRunQueued: () => cancelHubFor(pool).emitWake(),
     ...optionalHooks(options),
   });
   const app = createHttpServer(api, { requestBytes,

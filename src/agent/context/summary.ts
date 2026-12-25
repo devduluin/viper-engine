@@ -4,10 +4,17 @@ import { createFingerprint } from '../../shared/fingerprints/fingerprint.js';
 import { parseMessage } from '../../contracts/messages/parse-message.js';
 import { anchoredExcerpt, anchoredFactsExcerpt } from './summary-anchors.js';
 import { clipUtf8, evidence } from './summary-text.js';
+import { PrefixMemo } from './prefix-memo.js';
 /** `sourceRunId` binds the digest to the run an inherited context came from. */
 export type SummarySource = Pick<ContextInput, 'scope' | 'conversationId' | 'runId' | 'history'> & { readonly sourceRunId?: ContextInput['runId'] };
 
+const sourceKey = (input: SummarySource): string => JSON.stringify([input.scope.actorId, input.scope.appId, input.scope.tenantId ?? null,
+  input.conversationId, input.sourceRunId ?? input.runId]);
+const digests = new PrefixMemo<string>();
 export function prefixDigest(input: SummarySource, prefix: readonly Message[]): string {
+  return digests.get(prefix, sourceKey(input), () => computeDigest(input, prefix));
+}
+function computeDigest(input: SummarySource, prefix: readonly Message[]): string {
   const scope = { actorId: input.scope.actorId, appId: input.scope.appId, tenantId: input.scope.tenantId ?? null };
   return createFingerprint({ scope, conversationId: input.conversationId, runId: input.sourceRunId ?? input.runId, messages: prefix },
     { domain: 'viper.context-prefix', version: '1' });
@@ -44,7 +51,7 @@ export function summaryMessage(digest: string, count: number, excerpt: string, e
     omittedMessages: count, sourceDigest: digest, excerpt }) }] });
 }
 
-export function summarizedPrefix(input: SummarySource, prefix: readonly Message[], maximum: number, version: SummaryVersion = 1) {
+function buildSummary(input: SummarySource, prefix: readonly Message[], maximum: number, version: SummaryVersion) {
   const digest = prefixDigest(input, prefix); let low = 0; let high = maximum; let excerpt = '';
   while (low <= high) {
     const middle = Math.floor((low + high) / 2); const candidate = prefixExcerpt(prefix, middle, version);
@@ -53,4 +60,12 @@ export function summarizedPrefix(input: SummarySource, prefix: readonly Message[
     else high = middle - 1;
   }
   return { digest, excerpt, message: summaryMessage(digest, prefix.length, excerpt, input.history.messages) };
+}
+
+const summaries = new PrefixMemo<ReturnType<typeof buildSummary>>();
+/** Every step derives the summary of the same covered prefix again to verify the saved checkpoint; the work is done once. */
+export function summarizedPrefix(input: SummarySource, prefix: readonly Message[], maximum: number, version: SummaryVersion = 1) {
+  const summary = summaries.get(prefix, `${maximum}:${version}:${sourceKey(input)}`, () => buildSummary(input, prefix, maximum, version));
+  if (input.history.messages.some(message => message.id === summary.message.id)) throw new Error('Synthetic context identity collision');
+  return summary;
 }

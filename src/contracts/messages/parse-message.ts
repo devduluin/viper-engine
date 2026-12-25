@@ -47,6 +47,9 @@ function parseToolResult(input: Record<string, unknown>): ToolResultMessage {
  */
 const parsedMessages = new WeakSet<object>();
 
+/** True for the deeply frozen messages this module produced: the same object then always has the same content. */
+export const isParsedMessage = (value: object): boolean => parsedMessages.has(value);
+
 export function parseMessage(value: unknown): Message {
   if (typeof value === 'object' && value !== null && parsedMessages.has(value)) return value as Message;
   const message = parseUntrustedMessage(value);

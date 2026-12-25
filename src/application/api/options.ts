@@ -22,4 +22,6 @@ export interface ApiOptions {
   readonly clientTools?: import('../streaming/client-tools.js').ClientToolBroker;
   readonly titleConversation?: (scope: TrustedScope, exchange: { readonly question: string; readonly answer: string }) => Promise<string>;
   readonly onCancelRun?: (runId: RunId) => void;
+  /** Called after a committed request that may have queued a run, so a worker need not wait for its next poll. */
+  readonly onRunQueued?: () => void;
 }

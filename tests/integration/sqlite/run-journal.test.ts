@@ -12,6 +12,7 @@ import { SqliteRunJournal } from '../../../src/adapters/persistence/sqlite/run-j
 import { RUN_SPIKE_SCHEMA } from '../../../src/adapters/persistence/sqlite/run-schema.js';
 import { SqliteConversationStore, SqliteRunStore } from '../../../src/adapters/persistence/sqlite/run-store.js';
 import { queueSteering, SqliteRunSteering } from '../../../src/adapters/persistence/sqlite/run-steering.js';
+import { messageCacheFor } from '../../../src/adapters/persistence/sqlite/message-cache.js';
 import { parseId } from '../../../src/contracts/identity/ids.js';
 import type { JournalCommand } from '../../../src/contracts/state/journal.js';
 import { AT, event, owner, other } from '../postgres/fixtures.js';
@@ -47,6 +48,7 @@ test('journal rolls back cross-store writes, commits checkpoint and steering tog
     const journal = new SqliteRunJournal(first, now);
     const failed = await journal.commit(owner, runId, { ...base, commands: [...commands, { kind: 'steering_settle', mode: 'require_none' }] });
     assert.ok(!failed.ok && failed.error.code === 'steering_pending');
+    assert.equal(messageCacheFor(first).size, 0, 'a rolled-back message must not be remembered');
     const unchanged = await new SqliteCheckpointReader(first, now).load(owner, runId);
     assert.ok(unchanged.ok);
     assert.equal(unchanged.value.execution, undefined);
@@ -66,6 +68,8 @@ test('journal rolls back cross-store writes, commits checkpoint and steering tog
     const bumped = await journal.commit(owner, runId, { ...base, expectedRevision: 1, state: { stage: 'done' }, commands: [] });
     assert.ok(bumped.ok);
     assert.equal(bumped.value.execution?.revision, 2);
+    assert.equal(messageCacheFor(first).size, 1);
+    assert.equal(bumped.value.history[0], completed.value.history[0], 'a committed message is decoded once');
     await first.end();
 
     const reopened = new SqlitePool({ engine });
