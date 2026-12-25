@@ -12,6 +12,7 @@ import type { ModelUsage } from '../../../contracts/models/usage.js';
 import { assertModelCallOptions, assertModelRequest } from '../../../contracts/models/request-validation.js';
 import { modelFailureFrom } from './errors.js';
 import { interpretMessage, usageFrom } from './from-response.js';
+import { PromptCacheKeepAlive, type CacheKeepAliveOptions } from './cache-keepalive.js';
 import { AssistantReplayCache, assistantKey } from './replay-cache.js';
 import type { AnthropicRequestSettings } from './to-request.js';
 import { toAnthropicParams } from './to-request.js';
@@ -42,6 +43,8 @@ export interface AnthropicGatewayOptions {
   readonly requestTimeoutMs?: number;
   /** Prompt-cache diagnostics per call (which history turns carry replayed thinking, and what the provider cached). */
   readonly onDiagnostics?: (event: AnthropicCallDiagnostics) => void;
+  /** Holds the 5-minute prompt cache while a run waits for its tools; ignored without a 5m cache. */
+  readonly cacheKeepAlive?: CacheKeepAliveOptions;
 }
 
 export interface AnthropicCallDiagnostics {
@@ -72,6 +75,9 @@ export const ANTHROPIC_CAPABILITIES: ModelCapabilities = Object.freeze({
   toolCalling: true, streaming: true, structuredOutput: true,
   contentTypes: Object.freeze(['text', 'image', 'json'] as const),
 });
+
+/** A ping is one short request; it must never outlive the wait it serves. */
+const PING_TIMEOUT_MS = 30_000;
 
 const UNAVAILABLE = Object.freeze({ source: 'unavailable', inputTokens: null, outputTokens: null, totalTokens: null } as const);
 
@@ -108,35 +114,46 @@ export class AnthropicModelGateway implements ModelGateway {
   readonly capabilities = ANTHROPIC_CAPABILITIES;
   private readonly cache: AssistantReplayCache;
   private readonly timeoutMs: number;
+  private readonly keepAlive: PromptCacheKeepAlive | undefined;
 
   constructor(private readonly options: AnthropicGatewayOptions) {
     this.cache = options.replayCache ?? new AssistantReplayCache();
     this.timeoutMs = options.requestTimeoutMs ?? 600_000;
     assertTimerDuration('model request timeout', this.timeoutMs);
     if (this.timeoutMs === 0) throw new RangeError('Model request timeout must be positive');
+    this.keepAlive = options.cacheKeepAlive === undefined || options.settings.promptCache?.ttl !== '5m' ? undefined
+      : new PromptCacheKeepAlive(options.cacheKeepAlive, (params, signal) => this.ping(params, signal));
   }
 
   async generate(request: ModelRequest, options: ModelCallOptions = {}): Promise<ModelResult> {
     assertModelCallOptions(this.capabilities, options);
     const now = this.options.clock.now();
     assertModelRequest(request, this.capabilities, now);
+    this.keepAlive?.disarm(request.runId);
     const effort = await this.options.resolveEffort?.(request).catch(() => undefined);
     const settings = effort === undefined ? this.options.settings : { ...this.options.settings, effort };
     try {
       const native = await this.planSearch(request, options.signal);
       options.signal?.throwIfAborted();
+      const startedAt = this.options.clock.now();
       const params = toAnthropicParams(request, settings, this.cache, native);
-      const { message, usage } = await this.call(params, request, options, this.options.clock.now());
+      const { message, usage } = await this.call(params, request, options, startedAt);
       this.report(params, request, usage);
       const result = interpretMessage(message);
       if (!result.ok) return { ok: false, error: result.error, usage };
       const assistant = decisionShape(result.decision);
       this.cache.remember(assistantKey(request, assistant), message.content);
       if (native !== undefined) await this.saveSearch(request, assistant, message.content);
+      if (result.decision.kind === 'tool_calls') this.keepAlive?.arm(request.runId, params, usage, this.options.clock.now() - startedAt);
       return { ok: true, decision: result.decision, usage };
     } catch (error) {
       return { ok: false, error: modelFailureFrom(error, options.signal), usage: UNAVAILABLE };
     }
+  }
+
+  private async ping(params: BetaMessageStreamParams, signal: AbortSignal): Promise<ModelUsage> {
+    const stream = this.options.api.stream(params, { signal, timeout: PING_TIMEOUT_MS });
+    try { return usageFrom((await stream.finalMessage()).usage); } finally { stream.abort(); }
   }
 
   private async planSearch(request: ModelRequest, signal?: AbortSignal) {
