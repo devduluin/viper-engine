@@ -70,9 +70,10 @@ export function isApprovalExpired(expiresAt: number, now: number): boolean {
 
 /**
  * `expiresAt` is the deadline to decide. An accepted approval may still wait for the other proposals of the same batch,
- * which only end at that deadline, so it stays dispatchable for this long afterwards (still single use and exactly bound).
+ * which only end at that deadline, and then for the calls before it, which run one by one and can each take many minutes.
+ * It stays dispatchable for this long afterwards (still single use and exactly bound).
  */
-export const ACCEPTED_GRACE_MS = 300_000;
+export const ACCEPTED_GRACE_MS = 7_200_000;
 
 /** True when an accepted decision can no longer be dispatched. */
 export function isAcceptedExpired(expiresAt: number, now: number): boolean {
