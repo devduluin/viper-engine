@@ -1,3 +1,4 @@
+import { ACCEPTED_GRACE_MS } from '../../../src/contracts/state/approval-state.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { TestClock } from '../../support/agent/identity.js';
@@ -121,7 +122,7 @@ test('approval expiry or policy revocation during the intent await is checked be
       onEvent: async event => {
         if (event.type !== 'tool_call_dispatching') return;
         await Promise.resolve();
-        if (expire) clock.advance(60_000);
+        if (expire) clock.advance(60_000 + ACCEPTED_GRACE_MS);
         else revoked = true;
       },
     } });

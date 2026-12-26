@@ -1,3 +1,4 @@
+import { ACCEPTED_GRACE_MS } from '../../../contracts/state/approval-state.js';
 import { parseId } from '../../../contracts/identity/ids.js';
 import type { TrustedScope } from '../../../contracts/identity/scope.js';
 import type { ApprovalId } from '../../../contracts/state/approval-state.js';
@@ -113,8 +114,8 @@ export class SqliteApprovalStore implements ApprovalStore {
   async expireDue(at: number, limit: number): Promise<number> {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new RangeError('Invalid expiry batch size');
     const result = await this.pool.query(`UPDATE viper_engine.approvals SET status = 'expired', revision = revision + 1, updated_at_ms = ?
-      WHERE id IN (SELECT id FROM viper_engine.approvals WHERE status IN ('pending','accepted') AND expires_at_ms <= ?
-        ORDER BY expires_at_ms, id LIMIT ?)`, [at, at, limit]);
+      WHERE id IN (SELECT id FROM viper_engine.approvals WHERE (status = 'pending' AND expires_at_ms <= ?) OR (status = 'accepted' AND expires_at_ms <= ?)
+        ORDER BY expires_at_ms, id LIMIT ?)`, [at, at, at - ACCEPTED_GRACE_MS, limit]);
     return result.rowCount ?? 0;
   }
 

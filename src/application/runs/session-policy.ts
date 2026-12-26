@@ -1,3 +1,4 @@
+import { isAcceptedExpired, isOpenApprovalExpired } from '../../contracts/state/approval-state.js';
 import { checkApprovalBinding } from '../../contracts/state/approval-state.js';
 import { applyApprovalTransition, consumeApproval } from '../../contracts/state/transitions.js';
 import { mcpToolKey } from '../../contracts/mcp/identity.js';
@@ -22,7 +23,7 @@ export function sessionPolicy(state: SessionState): ToolCallPolicy {
     if (approval === undefined) return current;
     if (approval.status === 'rejected') return 'reject';
     const same = checkApprovalBinding(approval.binding, proposalBinding(state, call)) === undefined;
-    return same && approval.status === 'accepted' && state.deps.clock.now() < approval.expiresAt ? 'execute' : 'requires_approval';
+    return same && approval.status === 'accepted' && !isAcceptedExpired(approval.expiresAt, state.deps.clock.now()) ? 'execute' : 'requires_approval';
   }, rejection: (tool, call) => sessionRejection(state, tool, call) };
 }
 
@@ -43,7 +44,7 @@ export function beforeSessionInvoke(state: SessionState, tool: RuntimeTool, call
   const approval = held?.approvalId === undefined ? undefined : state.approvals.get(held.approvalId);
   if (approval === undefined) return current === 'execute' ? undefined : { code: 'permission', message: 'Approval required before dispatch' };
   const matched = checkApprovalBinding(approval.binding, proposalBinding(state, call)) === undefined;
-  if (!matched || approval.status !== 'consumed' || state.deps.clock.now() >= approval.expiresAt) {
+  if (!matched || approval.status !== 'consumed' || isAcceptedExpired(approval.expiresAt, state.deps.clock.now())) {
     return { code: 'permission', message: 'Approval no longer permits this dispatch' };
   }
   return undefined;
@@ -87,7 +88,7 @@ export async function refreshPending(state: SessionState): Promise<boolean> {
 }
 
 function approvalExpired(approval: ApprovalRecord | undefined, now: number): boolean {
-  return approval !== undefined && ['pending', 'accepted'].includes(approval.status) && now >= approval.expiresAt;
+  return approval !== undefined && isOpenApprovalExpired(approval.status, approval.expiresAt, now);
 }
 
 function invalidateApproval(state: SessionState, approval: ApprovalRecord | undefined, changed: boolean): void {

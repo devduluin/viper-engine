@@ -1,3 +1,4 @@
+import { ACCEPTED_GRACE_MS } from '../../../contracts/state/approval-state.js';
 import { scopeFromAuthenticatedIdentity } from '../../../contracts/identity/scope.js';
 import { requireState } from '../../../contracts/api/failure.js';
 import type { RunClaim } from '../../../contracts/state/leases.js';
@@ -52,16 +53,17 @@ export class SqliteWorkerControl implements WorkerControl {
       const pending = await tx.query(`SELECT r.* FROM viper_engine.runs r
         WHERE r.status = 'waiting_for_approval' AND r.cancel_requested_at_ms IS NULL
         AND EXISTS (SELECT 1 FROM viper_engine.approvals a WHERE a.run_id = r.id
-          AND (a.status = 'expired' OR (a.status IN ('pending','accepted') AND a.expires_at_ms <= ?)))
+          AND (a.status = 'expired' OR (a.status = 'pending' AND a.expires_at_ms <= ?) OR (a.status = 'accepted' AND a.expires_at_ms <= ?)))
         AND NOT EXISTS (SELECT 1 FROM viper_engine.approvals a WHERE a.run_id = r.id
-          AND a.status = 'pending' AND a.expires_at_ms > ?) ORDER BY r.created_at_ms, r.id LIMIT ?`, [now, now, limit]);
+          AND a.status = 'pending' AND a.expires_at_ms > ?) ORDER BY r.created_at_ms, r.id LIMIT ?`, [now, now - ACCEPTED_GRACE_MS, now, limit]);
       const runs = new SqliteRunStore(transactionPool(tx), this.clock);
       for (const row of pending.rows) {
         const record = runRecord(row);
         const scope = scopeFromAuthenticatedIdentity(record.owner);
         const id = record.id;
         await tx.query(`UPDATE viper_engine.approvals SET status = 'expired', revision = revision + 1, updated_at_ms = ?
-          WHERE run_id = ? AND status IN ('pending','accepted') AND expires_at_ms <= ?`, [now, id, now]);
+          WHERE run_id = ? AND ((status = 'pending' AND expires_at_ms <= ?) OR (status = 'accepted' AND expires_at_ms <= ?))`,
+          [now, id, now, now - ACCEPTED_GRACE_MS]);
         requireState(await runs.wake(scope, id, { at: now, expectedRevision: record.revision, events: [] }));
       }
       return pending.rows.length;

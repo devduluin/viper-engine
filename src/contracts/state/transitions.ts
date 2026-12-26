@@ -1,6 +1,6 @@
 import type { TrustedScope } from '../identity/scope.js';
 import {
-  checkApprovalBinding, checkApprovalTransition, isApprovalExpired,
+  checkApprovalBinding, checkApprovalTransition, isAcceptedExpired, isApprovalExpired,
 } from './approval-state.js';
 import type { ApprovalBinding, ApprovalStatus } from './approval-state.js';
 import { checkOwnership } from './owner.js';
@@ -110,7 +110,7 @@ export function applyApprovalTransition(
 }
 
 function checkConsumable(record: ApprovalRecord, at: number): StateConflict | undefined {
-  if (!isApprovalExpired(record.expiresAt, at)) return undefined;
+  if (!isAcceptedExpired(record.expiresAt, at)) return undefined;
   return { code: 'approval_expired', message: 'Accepted approval expired before dispatch' };
 }
 
