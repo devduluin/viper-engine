@@ -100,6 +100,43 @@ test('durable worker pauses for approval and runs the approved call exactly once
   }
 });
 
+test('a slow approved call does not expire the next approved call of the same batch', async () => {
+  const dir = await mkdtemp(path.join(process.cwd(), 'sqlite-slow-batch-'));
+  const pool = new SqlitePool({ engine: path.join(dir, 'engine.db') });
+  try {
+    await setup(pool);
+    const ttl = 1000;
+    const model = new ScriptedModel([callsOf(['slow', 'lookup', { count: 1 }], ['next', 'lookup', { count: 2 }]), finalText('Done')]
+      .map(result => ({ result })), clock);
+    const mcp = new StubMcp(async request => {
+      if (request.toolCallId === 'slow') await new Promise(resolve => setTimeout(resolve, ttl + 500));
+      return success({ done: true });
+    });
+    const runner = createSqliteDurableRunDriver(pool, { model, mcp, clock, ids, validator: acceptAll, approvalTtlMs: ttl,
+      policy: { decide: () => 'requires_approval' }, provider: 'scripted', leaseMs: 3000, heartbeatMs: 300,
+      configure: async scope => ({ model: 'first', maxModelCalls: 8, maxOutputTokens: 100, limits: { maxDurationMs: 15000 },
+        tools: [{ alias: 'lookup', context: { scope, connection: { id: tool.connectionId, serverId: tool.serverId } },
+          definition: { ref: tool, inputSchema: { type: 'object' } } }] }) });
+    await runner.runOnce('worker-pause');
+    const checkpoint = new SqliteCheckpointReader(pool);
+    const saved = await checkpoint.load(owner, runId);
+    assert.ok(saved.ok);
+    assert.equal(saved.value.approvals.length, 2);
+    for (const approval of saved.value.approvals) assert.ok((await new SqliteApprovalStore(pool).decide(owner, approval.id, {
+      to: 'accepted', expectedRevision: approval.revision, at: clock.now(), events: [] })).ok);
+    assert.ok((await new SqliteRunStore(pool).wake(owner, runId, { expectedRevision: saved.value.run.revision, at: clock.now(), events: [] })).ok);
+    const completed = await runner.runOnce('worker-resume');
+    assert.equal(completed.kind === 'settled' && completed.status, 'completed');
+    assert.deepEqual(mcp.calls.map(call => call.toolCallId), ['slow', 'next']);
+    const final = await checkpoint.load(owner, runId);
+    assert.ok(final.ok);
+    assert.ok(final.value.approvals.every(approval => approval.status === 'consumed' && approval.expiresAt < clock.now()));
+  } finally {
+    await pool.end();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('provider authentication failure survives worker execution and SQLite reopen for public replay', async () => {
   const dir = await mkdtemp(path.join(process.cwd(), 'sqlite-provider-'));
   const engine = path.join(dir, 'engine.db');

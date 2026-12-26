@@ -75,7 +75,7 @@ test('backdated proposal creation refuses a deadline already passed by database 
   assert.ok(tool.serverId && runId);
 });
 
-test('backdated acceptance and consumption cannot revive expiry before the sweeper runs', async () => {
+test('database time ends a pending approval at its deadline, but an accepted one keeps its grace', async () => {
   for (const consume of [false, true]) {
     const { s, binding, approvalId, runId, callId } = await pendingApproval(db, `expiry-${consume}`);
     assert.ok((await s.approvals.decide(owner, approvalId, { to: 'rejected', expectedRevision: 1, at: AT, events: [] })).ok);
@@ -91,8 +91,9 @@ test('backdated acceptance and consumption cannot revive expiry before the sweep
     const result = consume
       ? await s.approvals.consumeForDispatch(owner, id, { binding, expectedRevision: 2, toolCallExpectedRevision: 3, at, events: [] })
       : await s.approvals.decide(owner, id, { to: 'accepted', expectedRevision: 1, at, events: [] });
-    assert.ok(!result.ok && result.error.code === 'approval_expired');
+    if (consume) assert.ok(result.ok);
+    else assert.ok(!result.ok && result.error.code === 'approval_expired');
     const call = await s.calls.get(owner, runId, callId);
-    assert.ok(call.ok && call.value.attempts === 0);
+    assert.ok(call.ok && call.value.attempts === (consume ? 1 : 0));
   }
 });
