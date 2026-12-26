@@ -50,7 +50,8 @@ export function providerDiagnostic(error: ProviderApiError): string | undefined 
   const cause = nested['message'] === undefined ? undefined : providerCause(nested['message']);
   const parts = [error.status === undefined ? '' : String(error.status), token(nested['type'] ?? nested['code'], 64),
     token(error.requestID, 80), cause === undefined ? '' : `cause=${cause}`].filter(Boolean);
-  return parts.length ? parts.join(' ') : undefined;
+  // The storage boundary refuses more than 200 characters.
+  return parts.length ? parts.join(' ').slice(0, 200) : undefined;
 }
 
 /**
