@@ -60,7 +60,7 @@ export interface ViperEngineOptions {
   /** Let a new run reuse the previous run's exact context view (provider prompt cache still warm); absent = every run starts fresh. */
   readonly inheritContext?: (prior: PriorRunIdentity, now: number) => boolean;
   /** Go on after a call that was cut off by a crash or lost lease (see DurableDriverDependencies); absent = the run stops. */
-  readonly continueAfterUnknown?: DurableDriverDependencies['continueAfterUnknown'];
+  readonly continueAfterUnknown?: NonNullable<DurableDriverDependencies['continueAfterUnknown']>;
   readonly contextEvidence?: ContextEvidenceProvider;
   /** Tools the user's client runs (e.g. read_page in the embed panel), offered only to runs that ask for them. */
   readonly clientTools?: ClientToolsConfig;
