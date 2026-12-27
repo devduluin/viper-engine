@@ -11,11 +11,12 @@ const MAX_HEAD_CHARS = 240;
 const MAX_HEAD_SCAN_CHARS = 2000;
 const MAX_SCAN_HEAD_CHARS = 32_768;
 const MAX_SCAN_TAIL_CHARS = 16_384;
-const MAX_JSON_VALUE_CHARS = 1000;
 const OVERFLOW_RE = /\.viper\/tmp\//;
 /** Case-sensitive on purpose: upper-case status words, exit codes and named errors; prose such as "ok" or "done" never matches. */
 const STATUS_RE = /\b(?:FAILED|PARTIAL|REFUSED|ERROR|WARNING|FAIL|PASS|STOP|DONE|OK)\b|\bexit ?[cC]ode\b|^(?:Error|Warning|Traceback)\b|\b[A-Z]\w*(?:Error|Exception)\b/;
 const FAILURE_RE = /\b(?:failed|failure|fatal|traceback|[A-Z]\w*(?:Error|Exception))\b|^\s*(?:error|exception)\s*:/im;
+/** Lines that report a problem go before success lines, so many PASS/OK lines cannot crowd out one error. */
+const PROBLEM_RE = /\b(?:FAILED|REFUSED|ERROR|FAIL|fatal|Traceback)\b|^(?:Error|error|fatal)\b|\b[A-Z]\w*(?:Error|Exception)\b/;
 const NUMERIC_RE = /\b\d{1,3}(?:\.\d{1,3}){3}\b|\b\d{3,}\b/;
 
 interface Line { readonly index: number; readonly text: string }
@@ -42,9 +43,8 @@ function jsonLines(data: unknown): string {
   for (const [key, value] of Object.entries(data as Record<string, unknown>)) {
     if (value === undefined) continue;
     const raw = typeof value === 'string' ? value : JSON.stringify(value);
-    const half = MAX_JSON_VALUE_CHARS / 2;
-    const bounded = raw.length > MAX_JSON_VALUE_CHARS ? `${clipHead(raw, half)}\n${clipTail(raw, half)}` : raw;
-    lines.push(`${key}: ${bounded}`);
+    // Every value is scanned as far as plain text is: a result kept in one JSON string must not hide its middle.
+    lines.push(`${key}: ${boundedScanWindow(raw)}`);
   }
   return lines.join('\n');
 }
@@ -67,6 +67,13 @@ export function containsFailureEvidence(raw: string): boolean {
 const normalized = (text: string) => text.replace(/\s+/g, ' ').trim();
 const clipLine = (line: string) => (line.length > MAX_FACT_LINE_CHARS ? `${clipHead(line, MAX_FACT_LINE_CHARS - 1)}…` : line);
 
+/** A long line (minified JSON, a log record) is cut around its match, not at its start where the match may be missing. */
+function focusLine(line: Line, pattern: RegExp): Line {
+  const at = line.text.search(pattern);
+  if (at < MAX_FACT_LINE_CHARS - 40) return line;
+  return { index: line.index, text: `…${clipTail(line.text.slice(0, at), 40)}${line.text.slice(at)}` };
+}
+
 function lastOverflowLine(lines: readonly Line[]): Line | undefined {
   for (let i = lines.length - 1; i >= 0; i--) if (OVERFLOW_RE.test(lines[i]!.text)) return lines[i];
   return undefined;
@@ -81,8 +88,9 @@ function pickFacts(lines: readonly Line[], excerpt: string): readonly Line[] {
   };
   const outsideExcerpt = (line: Line) => !excerpt.includes(normalized(line.text));
   add(lastOverflowLine(lines));
-  for (const line of lines) if (STATUS_RE.test(line.text) && outsideExcerpt(line)) add(line);
-  for (const line of lines) if (NUMERIC_RE.test(line.text) && outsideExcerpt(line)) add(line);
+  for (const pattern of [PROBLEM_RE, STATUS_RE, NUMERIC_RE]) {
+    for (const line of lines) if (pattern.test(line.text) && outsideExcerpt(line)) add(focusLine(line, pattern));
+  }
   return [...picked.values()].sort((a, b) => a.index - b.index);
 }
 

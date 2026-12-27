@@ -1,7 +1,7 @@
 import type { IntraTurnCompaction } from '../../contracts/context/checkpoint.js';
 import type { IntraTurnMode } from '../../contracts/context/retention.js';
 import type { AssistantMessage, Message, ToolCall, ToolResultMessage } from '../../contracts/messages/message.js';
-import { extractKeyFacts, rawContentText } from './key-facts.js';
+import { clipHead, extractKeyFacts, rawContentText } from './key-facts.js';
 import { mediaSourceMessage } from './media.js';
 import { jsonBytes, memoizedByMessage } from './memo.js';
 
@@ -36,11 +36,31 @@ function legacySummary(message: ToolResultMessage): ToolResultMessage {
   return shrinksContent(message, candidate) ? candidate : base;
 }
 
+const WHOLE_ARGS = ['path', 'file', 'url', 'messageId', 'name', 'startLine', 'endLine', 'offset', 'limit'] as const;
+/** What was run or searched. A long one keeps its start; the archived call still has all of it. */
+const CLIPPED_ARGS = ['command', 'pattern', 'query', 'cwd'] as const;
+const MAX_ARG_CHARS = 240;
+
+function keepArgs(args: Readonly<Record<string, unknown>>, kept: Record<string, unknown>): void {
+  for (const key of WHOLE_ARGS) {
+    const value = args[key];
+    if ((typeof value === 'string' && value.length <= MAX_ARG_CHARS) || (typeof value === 'number' && Number.isFinite(value))) kept[key] = value;
+  }
+  for (const key of CLIPPED_ARGS) {
+    const value = args[key];
+    if (typeof value === 'string') kept[key] = value.length <= MAX_ARG_CHARS ? value : `${clipHead(value, MAX_ARG_CHARS)}… [clipped]`;
+  }
+}
+
 function compactedArgs(args: ToolCall['arguments']): ToolCall['arguments'] {
   const kept: Record<string, unknown> = { _compacted: true };
-  for (const key of ['path', 'startLine', 'endLine', 'offset', 'limit'] as const) {
-    const value = args[key];
-    if ((typeof value === 'string' && value.length <= 240) || (typeof value === 'number' && Number.isFinite(value))) kept[key] = value;
+  keepArgs(args, kept);
+  // A dispatcher call carries the real arguments one level down.
+  const inner = args['arguments'];
+  if (inner !== null && typeof inner === 'object' && !Array.isArray(inner)) {
+    const nested: Record<string, unknown> = { _compacted: true };
+    keepArgs(inner as Readonly<Record<string, unknown>>, nested);
+    kept['arguments'] = Object.freeze(nested);
   }
   return Object.freeze(kept) as ToolCall['arguments'];
 }
