@@ -291,6 +291,58 @@ test('a run whose tool outcome was unknown still answers after a later approval,
   assert.deepEqual([result.status, result.reason], ['partial', 'unknown_outcome']);
 });
 
+/** The worker loses the run while a call is out; a second worker takes over. */
+async function afterCutOffCall(proceed: boolean | undefined, frames: readonly ModelResult[]) {
+  const dir = await mkdtemp(path.join(process.cwd(), 'sqlite-cutoff-'));
+  const pool = new SqlitePool({ engine: path.join(dir, 'engine.db') });
+  try {
+    await setup(pool);
+    const shutdown = new AbortController(); const asked: unknown[] = [];
+    const mcp = new StubMcp(call => {
+      if (Reflect.get(Object(call.arguments), 'count') === 1) { shutdown.abort(); throw new Error('worker gone'); }
+      return success({ done: true });
+    });
+    const worker = (results: readonly ModelResult[]) => {
+      const model = new ScriptedModel(results.map(result => ({ result })), clock);
+      return { model, runner: createSqliteDurableRunDriver(pool, { model, mcp, clock, ids, validator: acceptAll,
+        policy: { decide: () => 'execute' }, provider: 'scripted', leaseMs: 3000, heartbeatMs: 300,
+        ...(proceed === undefined ? {} : { continueAfterUnknown: (ref, args) => { asked.push([ref.name, args]); return proceed; } }),
+        configure: async scope => ({ model: 'scripted-test', maxModelCalls: 8, maxOutputTokens: 100, limits: { maxDurationMs: 15000 },
+          tools: [{ alias: 'lookup', context: { scope, connection: { id: tool.connectionId, serverId: tool.serverId } },
+            definition: { ref: tool, inputSchema: { type: 'object' } } }] }) }) };
+    };
+    const first = await worker([callsOf(['lost', 'lookup', { count: 1 }])]).runner.runOnce('worker-1', shutdown.signal);
+    assert.equal(first.kind, 'yielded');
+    const second = worker(frames);
+    const result = await second.runner.runOnce('worker-2');
+    const final = await new SqliteCheckpointReader(pool).load(owner, runId);
+    assert.ok(final.ok);
+    return { result, asked, requests: second.model.requests.length, calls: mcp.calls.map(call => call.arguments), history: final.value.history };
+  } finally { await pool.end(); await rm(dir, { recursive: true, force: true }); }
+}
+
+test('a run cut off during an ordinary call goes on, told that the outcome is unknown, without repeating the call', async () => {
+  const { result, asked, calls, history } = await afterCutOffCall(true, [callsOf(['check', 'lookup', { count: 2 }]), finalText('Checked first, then finished')]);
+  assert.deepEqual(asked, [['lookup', { count: 1 }]]);
+  assert.deepEqual(calls, [{ count: 1 }, { count: 2 }]);
+  assert.equal(history.filter(message => message.role === 'tool' && message.outcome === 'unknown').length, 1);
+  assert.deepEqual(history.at(-1)?.content, [{ type: 'text', text: 'Checked first, then finished' }]);
+  assert.ok(result.kind === 'settled' && result.reason === 'unknown_outcome');
+});
+
+test('a cut-off call that the model proposes again is still not dispatched', async () => {
+  const { calls } = await afterCutOffCall(true, [callsOf(['again', 'lookup', { count: 1 }]), finalText('Not repeated')]);
+  assert.deepEqual(calls, [{ count: 1 }]);
+});
+
+test('a run cut off during a risky call, or on a host without the rule, stops without asking the model', async () => {
+  for (const proceed of [false, undefined]) {
+    const { result, calls, requests } = await afterCutOffCall(proceed, [finalText('must not be reached')]);
+    assert.ok(result.kind === 'settled');
+    assert.deepEqual([result.status, result.reason, requests, calls.length], ['partial', 'unknown_outcome', 0, 1]);
+  }
+});
+
 test('the same call with an unknown outcome is not dispatched again after an approval', async () => {
   const { result, calls } = await afterLostCall({ count: 1 }, [finalText('Not reached or not repeated')]);
   assert.deepEqual(calls, [{ count: 1 }]);

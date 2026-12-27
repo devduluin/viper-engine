@@ -5,6 +5,8 @@ import type { RunLeaseStore, RunClaim } from '../../contracts/state/leases.js';
 import type { RunStore } from '../../contracts/state/ports.js';
 import type { RunSteeringReader } from '../../contracts/state/steering.js';
 import type { RunLoopDependencies, RunLoopInput } from '../../agent/runtime/types.js';
+import type { McpToolRef } from '../../contracts/mcp/identity.js';
+import type { JsonObject } from '../../contracts/messages/json.js';
 
 export interface DurableDriverDependencies extends RunLoopDependencies {
   readonly leases: RunLeaseStore; readonly runs: RunStore; readonly checkpoints: CheckpointReader; readonly journal: RunJournal;
@@ -34,6 +36,11 @@ export interface DurableDriverDependencies extends RunLoopDependencies {
    * same conversation. Only applied when provider and model match and the context still validates; absent = off.
    */
   readonly inheritContext?: (prior: PriorRunIdentity, now: number) => boolean;
+  /**
+   * A call was cut off (crash, lost lease) and its outcome is unknown. True = tell the model and go on; the call itself
+   * is never repeated. Absent or false = the run stops.
+   */
+  readonly continueAfterUnknown?: (tool: McpToolRef, args: JsonObject) => boolean;
   /** Sub-agents (PLAN-SUBAGENTS): absent = off. */
   readonly subAgents?: import('../../contracts/api/sub-agents.js').SubAgentOptions;
   /** Optional process-local cancellation subscription so active runs abort without waiting for the next heartbeat. */
