@@ -45,7 +45,7 @@
     "ops:check": "node --env-file-if-exists=.env --import tsx src/bootstrap/operations/check-cli.ts"
   },
   "devDependencies": {
-    "@types/node": "22.20.0",
+    "@types/node": "26.6.12",
     "@types/pg": "8.23.1",
     "tsx": "4.23.15",
     "typescript": "5.9.3"
