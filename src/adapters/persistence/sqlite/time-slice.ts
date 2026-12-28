@@ -33,7 +33,7 @@ export class TimeSlicer {
   }
 }
 
-export function sliceMsFromEnv(env: NodeJS.ProcessEnv = process.env): number {
+export function sliceMsFromEnv(env: Readonly<Record<string, string | undefined>>): number {
   const raw = env['VIPER_SQLITE_SLICE_MS']?.trim();
   if (raw === undefined || raw === '') return DEFAULT_SLICE_MS;
   const value = Number(raw);

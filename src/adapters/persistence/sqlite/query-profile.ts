@@ -120,7 +120,7 @@ export class QueryProfile {
 }
 
 /** Undefined unless VIPER_SQL_PROFILE is 1/true, so the default path costs a single property check. */
-export function createQueryProfile(env: NodeJS.ProcessEnv = process.env): QueryProfile | undefined {
+export function createQueryProfile(env: Readonly<Record<string, string | undefined>>): QueryProfile | undefined {
   const flag = env['VIPER_SQL_PROFILE']?.trim().toLowerCase();
   if (flag !== '1' && flag !== 'true') return undefined;
   return new QueryProfile(summary => { process.stderr.write(`${JSON.stringify(summary)}\n`); }).start();

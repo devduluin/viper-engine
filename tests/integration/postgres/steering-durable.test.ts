@@ -98,21 +98,17 @@ test('settled steering rows are immutable and cannot be deleted', async () => {
 });
 
 test('a bounded history window never starts inside the run being loaded, even after many steering turns', async () => {
-  const db = await createDatabase(); const app = http(db.pool); const previous = process.env['VIPER_MAX_CHAT_BUBBLES'];
+  const db = await createDatabase(); const app = http(db.pool);
   try {
     const conversationId = await newConversation(app); const id = field(await start(app, conversationId), 'runId');
     for (const index of [1, 2, 3]) await request(app, 'POST', url(id), body(`steer-w${index}`, `turn ${index}`), { status: 202 });
     const worker = await driver(db.pool, [finalText('All turns handled')], { steeringInputs: new PostgresRunSteering(db.pool) });
     await worker.driver.runOnce('steer-window');
-    process.env['VIPER_MAX_CHAT_BUBBLES'] = '2';
-    const loaded = await new PostgresCheckpointReader(db.pool).load(owner, parseId('run', id));
+    const loaded = await new PostgresCheckpointReader(db.pool, 2).load(owner, parseId('run', id));
     assert.ok(loaded.ok);
     assert.deepEqual(loaded.value.history.map(message => message.role), ['user', 'user', 'user', 'user', 'assistant'],
       'the run prompt and every steering turn stay in the window');
-  } finally {
-    if (previous === undefined) delete process.env['VIPER_MAX_CHAT_BUBBLES']; else process.env['VIPER_MAX_CHAT_BUBBLES'] = previous;
-    await app.close(); await db.drop();
-  }
+  } finally { await app.close(); await db.drop(); }
 });
 
 test('a message queued while the model writes its answer is answered in the same delivery, durably back in the model phase', async () => {

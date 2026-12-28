@@ -19,12 +19,6 @@ import type { PriorRow } from './prior-context.js';
 
 const DEFAULT_MAX_MESSAGES = 10_000;
 
-/** Host setting (VIPER_MAX_CHAT_BUBBLES / VIPER_MAX_HISTORY_MESSAGES): user turns kept in the model's history; 0 = all. */
-export function historyBubbleLimit(): number {
-  const limit = parseInt(process.env['VIPER_MAX_CHAT_BUBBLES'] || process.env['VIPER_MAX_HISTORY_MESSAGES'] || '0', 10);
-  return Number.isSafeInteger(limit) && limit > 0 ? limit : 0;
-}
-
 /**
  * The last `limit` user turns up to and including the run's prompt, plus everything the run produced. Anchored at the
  * prompt, the window never moves while the run works (steering adds user turns after it), so saved context
@@ -52,13 +46,12 @@ export async function historyStart(tx: SqlQueryable, conversationId: string, run
   return result.rows.length === 0 ? 1 : integer(asRow(result.rows[0]), 'position');
 }
 
-/** Saved runs retain their original window even if the host changes its configuration. */
+/** Saved runs retain their original window even if the host changes its configuration; runs saved before windows were recorded keep all history. */
 export async function checkpointHistoryStart(tx: SqlQueryable, conversationId: string, runId: RunId,
   limit: number, state: import('../../../contracts/messages/json.js').JsonObject | undefined): Promise<number> {
   if (state === undefined) return historyStart(tx, conversationId, runId, limit);
   const first = state['historyWindowFirst'];
-  if (first === undefined) return historyStart(tx, conversationId, runId, historyBubbleLimit());
-  if (first === null) return 1;
+  if (first === undefined || first === null) return 1;
   if (typeof first !== 'string') throw new Error('Invalid saved history window');
   const result = await tx.query('SELECT position FROM viper_engine.messages WHERE conversation_id = $1 AND id = $2', [conversationId, first]);
   if (result.rows.length === 0) throw new Error('Saved history window is unavailable');
@@ -142,7 +135,7 @@ async function priorRow(tx: SqlQueryable, scope: TrustedScope, conversationId: s
  * A run is resumed from this, never from a client-supplied history.
  */
 export class PostgresCheckpointReader implements CheckpointReader {
-  constructor(private readonly pool: SqlPool, private readonly historyLimit?: number) {}
+  constructor(private readonly pool: SqlPool, private readonly historyLimit = 0) {}
 
   async load(scope: TrustedScope, runId: RunId, options: { readonly maxMessages?: number; readonly inherit?: InheritContext } = {}): Promise<StateResult<RunCheckpoint>> {
     const max = options.maxMessages ?? DEFAULT_MAX_MESSAGES;
@@ -154,7 +147,7 @@ export class PostgresCheckpointReader implements CheckpointReader {
       if (checkOwnership(run.owner, scope) !== undefined) return stateConflict<RunCheckpoint>(NOT_FOUND);
       const conversation = await tx.query('SELECT revision, next_message_position FROM viper_engine.conversations WHERE id = $1', [run.conversationId]);
       const counts = asRow(conversation.rows[0]);
-      const bubbleLimit = this.historyLimit ?? historyBubbleLimit();
+      const bubbleLimit = this.historyLimit;
       const effectiveMax = bubbleLimit > 0 ? 100000 : max;
       if (integer(counts, 'next_message_position') > effectiveMax) throw new RangeError(`History exceeds ${max} messages; compact before resuming`);
       // One SQL connection: sequential queries retain the snapshot without pg's deprecated query queue.

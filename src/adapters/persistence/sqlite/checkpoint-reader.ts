@@ -4,7 +4,7 @@ import { parseJsonObject } from '../../../contracts/messages/json.js';
 import type { CheckpointReader, InheritContext, RunCheckpoint } from '../../../contracts/state/checkpoints.js';
 import { stateConflict, stateOk } from '../../../contracts/state/result.js';
 import type { StateResult } from '../../../contracts/state/result.js';
-import { checkpointExtras, checkpointHistoryStart, firstInheritedTools, firstLoadOnly, historyBubbleLimit } from '../postgres/checkpoint-reader.js';
+import { checkpointExtras, checkpointHistoryStart, firstInheritedTools, firstLoadOnly } from '../postgres/checkpoint-reader.js';
 import { asRow, integer, ownerColumns, text } from '../postgres/rows.js';
 import { decodeRunUsage } from '../postgres/run-usage.js';
 import { inheritedWindow, priorParameters } from '../postgres/prior-context.js';
@@ -56,7 +56,7 @@ async function priorRow(tx: SqlQueryable, scope: TrustedScope, conversationId: s
 }
 
 export class SqliteCheckpointReader implements CheckpointReader {
-  constructor(private readonly pool: SqlPool, private readonly clock: () => number = Date.now, private readonly historyLimit?: number,
+  constructor(private readonly pool: SqlPool, private readonly clock: () => number = Date.now, private readonly historyLimit = 0,
     private readonly decoded?: DecodedMessages) {}
 
   async load(scope: TrustedScope, runId: RunId, options: { readonly maxMessages?: number; readonly inherit?: InheritContext } = {}): Promise<StateResult<RunCheckpoint>> {
@@ -68,7 +68,7 @@ export class SqliteCheckpointReader implements CheckpointReader {
       const { record: run, lastEventSequence } = scoped.value;
       const conversation = await tx.query('SELECT revision, next_message_position FROM viper_engine.conversations WHERE id = ?', [run.conversationId]);
       const counts = asRow(conversation.rows[0]);
-      const limit = this.historyLimit ?? historyBubbleLimit();
+      const limit = this.historyLimit;
       if (integer(counts, 'next_message_position') > (limit > 0 ? 100_000 : max)) {
         throw new RangeError(`History exceeds ${max} messages; compact before resuming`);
       }

@@ -7,17 +7,17 @@ import type { DatabaseConfig } from './database-config.js';
 import { assertMigrationVersion } from './schema-version.js';
 import { isSqlitePool } from './database-dialect.js';
 import { migrateSqlitePrototype, sqliteSchemaStatus } from '../adapters/persistence/sqlite/migrate.js';
-import type { SqliteFiles, SqlitePool } from '../adapters/persistence/sqlite/pool.js';
-export type { SqliteFiles, SqlitePool } from '../adapters/persistence/sqlite/pool.js';
+import type { SqliteFiles, SqlitePool, SqliteTuningEnv } from '../adapters/persistence/sqlite/pool.js';
+export type { SqliteFiles, SqlitePool, SqliteTuningEnv } from '../adapters/persistence/sqlite/pool.js';
 
 /** Build copies SQL assets beside the compiled adapters; callers may pass another directory. */
 export const MIGRATIONS_DIRECTORY = fileURLToPath(new URL('../adapters/persistence/postgres/migrations/', import.meta.url));
 
 export type DatabasePool = pg.Pool & SqlPool;
 
-export async function openSqliteDatabase(files: SqliteFiles): Promise<SqlitePool> {
+export async function openSqliteDatabase(files: SqliteFiles, env: SqliteTuningEnv = {}): Promise<SqlitePool> {
   const { SqlitePool: Pool } = await import('../adapters/persistence/sqlite/pool.js');
-  return new Pool(files);
+  return new Pool(files, env);
 }
 
 export function createDatabasePool(config: DatabaseConfig): DatabasePool {

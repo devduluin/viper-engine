@@ -15,6 +15,9 @@ export interface SqliteFiles {
   readonly pro?: string;
 }
 
+/** Host environment holding the optional VIPER_SQLITE_SLICE_MS and VIPER_SQL_PROFILE settings; the pool never reads process.env itself. */
+export type SqliteTuningEnv = Readonly<Record<string, string | undefined>>;
+
 /** One SQLite connection with exclusive checkout, including reads outside transactions. */
 export class SqlitePool implements SqlPool {
   readonly dialect = 'sqlite' as const;
@@ -22,10 +25,12 @@ export class SqlitePool implements SqlPool {
   private readonly context = new AsyncLocalStorage<object>();
   private tail = Promise.resolve();
   private closing: Promise<void> | undefined;
-  private readonly profile: QueryProfile | undefined = createQueryProfile();
-  private readonly slicer = new TimeSlicer(sliceMsFromEnv());
+  private readonly profile: QueryProfile | undefined;
+  private readonly slicer: TimeSlicer;
 
-  constructor(files: SqliteFiles) {
+  constructor(files: SqliteFiles, env: SqliteTuningEnv = {}) {
+    this.profile = createQueryProfile(env);
+    this.slicer = new TimeSlicer(sliceMsFromEnv(env));
     this.db = new DatabaseSync(':memory:');
     try {
       this.db.function('unicode_lower', { deterministic: true }, value => typeof value === 'string' ? value.toLowerCase() : null);
