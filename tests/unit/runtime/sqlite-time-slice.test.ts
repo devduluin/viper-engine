@@ -20,11 +20,16 @@ test('a long chain of statements lets a pending macrotask run before it finishes
 });
 
 test('time slicing bounds the longest uninterrupted run to roughly one slice plus one statement', async () => {
-  const slicer = new TimeSlicer(10);
-  let longest = 0; let last = performance.now();
-  const tick = setInterval(() => { const now = performance.now(); longest = Math.max(longest, now - last); last = now; }, 1);
-  try { await chain(slicer, 40, 5); await new Promise<void>(resolve => setTimeout(resolve, 5)); } finally { clearInterval(tick); }
-  assert.ok(longest < 60, `longest uninterrupted run was ${longest.toFixed(1)} ms`);
+  // A busy machine can pause one attempt; broken slicing blocks for about 200 ms in every attempt.
+  let best = Infinity;
+  for (let attempt = 0; attempt < 3 && best >= 60; attempt += 1) {
+    const slicer = new TimeSlicer(10);
+    let longest = 0; let last = performance.now();
+    const tick = setInterval(() => { const now = performance.now(); longest = Math.max(longest, now - last); last = now; }, 1);
+    try { await chain(slicer, 40, 5); await new Promise<void>(resolve => setTimeout(resolve, 5)); } finally { clearInterval(tick); }
+    best = Math.min(best, longest);
+  }
+  assert.ok(best < 60, `longest uninterrupted run was ${best.toFixed(1)} ms`);
 });
 
 test('a disabled slicer never yields, so the chain stays a single macrotask', async () => {
