@@ -4,7 +4,6 @@ import type { ModelToolDefinition } from '../../contracts/models/gateway.js';
 import { BudgetExceeded } from '../policies/limits.js';
 import type { ClientToolOutcome, RunStop, StepContext } from './types.js';
 import { runAuxiliaryBatch } from './auxiliary-batch.js';
-import { READ_ONLY_REFUSAL, reconciling } from './continuation.js';
 
 /** Model-facing names of client tools carry this prefix, so they never collide with MCP namespaces. */
 export const CLIENT_TOOL_PREFIX = 'client__';
@@ -52,8 +51,6 @@ async function outcomeFor(context: StepContext, call: ToolCall, offered: Readonl
     return { outcome: 'error', message: 'Not run: call this tool in a separate step, not together with a client tool.' };
   }
   if (port === undefined || !offered.has(call.name)) return { outcome: 'error', message: 'This tool is not available in this conversation.' };
-  // A client tool does not say whether it only reads.
-  if (reconciling(context)) return { outcome: 'error', message: READ_ONLY_REFUSAL };
   const { input } = context;
   const outcome = await context.control.call(signal => port.invoke({ scope: input.scope, conversationId: input.conversationId,
     runId: input.runId, toolCallId: call.id, name: call.name.slice(CLIENT_TOOL_PREFIX.length), arguments: call.arguments }, signal));

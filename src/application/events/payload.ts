@@ -33,7 +33,6 @@ function terminalReason(item: ReplayItem): JsonObject {
   const reason = item.event.payload['reason'];
   if (reason === 'model_failure') return publicModelFailure(item.event.payload['modelFailureCode']) ??
     { code: 'MODEL_FAILURE', message: 'Model provider request failed' };
-  if (reason === 'unverified_outcome') return { code: 'OUTCOME_UNKNOWN', message: 'Required evidence is missing. Check the outcome before retrying.' };
   if (reason === 'unknown_outcome') return { code: 'OUTCOME_UNKNOWN', message: 'Execution retains an unknown remote effect' };
   if (reason === 'token_budget_closing') return {
     code: 'BUDGET_EXCEEDED', message: 'Execution ended with a progress summary to stay within the token budget', limit: 'token_limit' };

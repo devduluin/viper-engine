@@ -41,23 +41,11 @@ export interface ModelRecoveryState {
    * may change between releases without breaking the resume of a stored run.
    */
   readonly notice?: RecoveryNoticeId;
-  /** Extra steps after an answer the host did not confirm (continuation.ts); it outlives the retry counters above. */
-  readonly outcome?: OutcomeContinuation;
-}
-
-export type ContinuationMode = 'unfinished' | 'uncertain';
-export interface OutcomeContinuation {
-  readonly attempts: number;
-  readonly mode: ContinuationMode;
-  /** User messages after the run's prompt when the episode began; a newer one ends it. */
-  readonly later: number;
 }
 
 export type RecoveryNoticeId = 'output_limit' | 'invalid_response';
 
 export interface RunLoopInput {
-  readonly verifyOutcome?: import('./verification.js').OutcomeVerifier | undefined;
-  readonly exhaustedRead?: import('./verification.js').ExhaustedRead | undefined;
   /** Trusted persisted execution state, validated by the application; never request JSON. */
   readonly resume?: { readonly budget: BudgetState; readonly modelCalls: number; readonly reports: readonly ToolCallReport[];
     readonly contextCheckpoint?: ContextCheckpoint; readonly toolDiscovery?: ToolDiscoveryState; readonly recovery?: ModelRecoveryState;
@@ -87,7 +75,7 @@ export type RunLoopStatus =
   | 'completed' | 'partial' | 'failed' | 'cancelled' | 'waiting_for_input' | 'waiting_for_approval' | 'waiting_for_agents';
 
 export type RunStopReason =
-  | 'unverified_outcome' | 'final_answer' | 'recovered_tool_failures' | 'token_budget_closing' | 'tool_failures' | 'unknown_outcome' | 'needs_input' | 'approval_required' | 'agents_pending'
+  | 'final_answer' | 'recovered_tool_failures' | 'token_budget_closing' | 'tool_failures' | 'unknown_outcome' | 'needs_input' | 'approval_required' | 'agents_pending'
   | 'model_failure' | 'invalid_model_response' | 'model_call_limit' | 'deadline_exceeded' | 'cancelled' | BudgetReason;
 
 export type RuntimeEvent =
@@ -100,7 +88,7 @@ export type RuntimeEvent =
       readonly taskTokens?: 'work' | 'closing' }
   | { readonly type: 'model_call_finished'; readonly modelCallId: ModelCallId; readonly ok: boolean; readonly usage: ModelUsage; readonly failureCode?: ModelFailure['code']; readonly failureDetail?: string }
   | { readonly type: 'model_recovery_updated'; readonly recovery?: ModelRecoveryState }
-  | { readonly type: 'message_appended'; readonly message: Message; readonly decision?: 'final' | 'tool_calls' | 'needs_input' | 'host_final' }
+  | { readonly type: 'message_appended'; readonly message: Message; readonly decision?: 'final' | 'tool_calls' | 'needs_input' }
   | { readonly type: 'batch_finished' }
   | { readonly type: 'run_stopped'; readonly status: RunLoopStatus; readonly reason: RunStopReason; readonly modelFailureCode?: ModelFailure['code'] };
 

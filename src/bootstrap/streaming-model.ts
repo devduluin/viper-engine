@@ -37,7 +37,7 @@ export function withDeltaPublishing(gateway: ModelGateway, bus: DeltaBus, clock:
       ...options,
       onEvent: async (event) => {
         await options.onEvent?.(event);
-        if (request.withholdText || event.type !== 'text_delta' || event.text === '' || bus.subscriberCount === 0) return;
+        if (event.type !== 'text_delta' || event.text === '' || bus.subscriberCount === 0) return;
         publishChunks(bus, request, clock, event.text);
       },
     }),

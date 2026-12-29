@@ -9,7 +9,6 @@ import { runAgentCall } from './agent-tools.js';
 import { isMemoryTool } from './memory-definitions.js';
 import { runMemoryCall } from './memory-tools.js';
 import { guardedStop } from './stops.js';
-import { continuationPolicy } from './continuation.js';
 import type { RunStop, StepContext } from './types.js';
 
 export type AppendMessages = (context: StepContext, messages: readonly Message[]) => Promise<void>;
@@ -47,7 +46,7 @@ async function executeMcpPartition(context: StepContext, calls: readonly ToolCal
   if (calls.length === 0) return { reports: [] as readonly ToolCallReport[], awaitingApproval: false as const };
   const { input, deps } = context;
   const result = await executeCalls(calls, {
-    index: context.index, validator: deps.validator, policy: continuationPolicy(context), mcp: deps.mcp,
+    index: context.index, validator: deps.validator, policy: deps.policy, mcp: deps.mcp,
     runId: input.runId, emit: context.emit, nextMessageId: () => deps.ids.next('message'),
     control: context.control, budget: context.budget,
     ...(deps.beforeToolInvoke === undefined ? {} : { beforeInvoke: deps.beforeToolInvoke }),

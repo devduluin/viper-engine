@@ -21,8 +21,7 @@ export type ModelStep =
   | { readonly kind: 'decision'; readonly decision: ModelDecision; readonly assistant: AssistantMessage }
   | { readonly kind: 'failure'; readonly failure: ModelFailure }
   | { readonly kind: 'invalid' }
-  /** Nothing to append: the token budget needs a closing step, or the host did not confirm the answer (continuation.ts). */
-  | { readonly kind: 'next_step' }
+  | { readonly kind: 'budget_boundary' }
   | { readonly kind: 'cancelled' };
 
 function knownCallIds(history: readonly Message[]): Set<string> {

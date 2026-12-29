@@ -14,7 +14,6 @@ export const ASK_REQUEST_KIND = 'viper_ask_user_v1';
 export const ASK_ANSWER_KIND = 'ask_user_answer';
 /** Questions per run; further calls are answered with an error so the model decides itself. */
 export const MAX_QUESTIONS_PER_RUN = 3;
-export const MAX_ASK_CONTEXT = 500;
 
 export interface AskOption { readonly id: string; readonly label: string; readonly description?: string; readonly recommended?: boolean }
 export interface AskRequest {
@@ -44,7 +43,7 @@ export const ASK_USER_TOOL: ModelToolDefinition = Object.freeze({
           description: { type: 'string', maxLength: 200 }, recommended: { type: 'boolean', description: 'One; several only with multiSelect' } } } },
       multiSelect: { type: 'boolean' },
       allowFreeText: { type: 'boolean', description: 'Default true' },
-      context: { type: 'string', maxLength: MAX_ASK_CONTEXT, description: 'Why you ask' },
+      context: { type: 'string', maxLength: 500, description: 'Why you ask' },
     },
   }) as JsonObject,
 }) as ModelToolDefinition;
@@ -75,7 +74,7 @@ function parseOptions(value: unknown): readonly AskOption[] | string {
 function optionalTexts(args: JsonObject): { header?: string; context?: string } | string {
   const header = args['header'], context = args['context'];
   if (header !== undefined && !isText(header, 1, 24)) return 'header must be 1-24 characters';
-  if (context !== undefined && !isText(context, 1, MAX_ASK_CONTEXT)) return `context must be 1-${MAX_ASK_CONTEXT} characters`;
+  if (context !== undefined && !isText(context, 1, 500)) return 'context must be 1-500 characters';
   return { ...(typeof header === 'string' ? { header: header.trim() } : {}), ...(typeof context === 'string' ? { context: context.trim() } : {}) };
 }
 

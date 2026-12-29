@@ -19,16 +19,6 @@ function fakeGateway(streaming: boolean, seen: ModelCallOptions[]): ModelGateway
   };
 }
 
-test('outcome verification withholds provisional text from live subscribers', async () => {
-  const bus = new DeltaBus();
-  const frames: string[] = [];
-  const stop = bus.subscribe('run-1', frame => frames.push(frame.type));
-  const gateway = withDeltaPublishing(fakeGateway(true, []), bus, { now: () => 1 });
-  assert.equal(await gateway.generate({ ...request, withholdText: true }), result);
-  assert.deepEqual(frames, []);
-  stop();
-});
-
 test('deltas reach subscribers of that run only; the model result and the caller observer are unchanged', async () => {
   const bus = new DeltaBus(); const frames: MessageDeltaFrame[] = []; const other: MessageDeltaFrame[] = []; const observed: string[] = [];
   const stop = bus.subscribe('run-1', frame => { if (frame.type === 'message.delta') frames.push(frame); });

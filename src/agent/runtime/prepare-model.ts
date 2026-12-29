@@ -7,7 +7,6 @@ import { MEMORY_TOOLS } from './memory-definitions.js';
 import { agentToolDefinitions } from './agent-definitions.js';
 import { ASK_USER_TOOL } from './ask-user.js';
 import { outputAllowance, recoveryInstructions } from './recovery.js';
-import { continuationInstructions } from './continuation.js';
 import { parseMessage } from '../../contracts/messages/parse-message.js';
 import { resolveContextBudget, type ContextBudget } from '../../contracts/context/budget.js';
 
@@ -27,7 +26,7 @@ function modelInstructions(context: StepContext, closing: boolean) {
   const limit = context.budget.isFinalStep() ? 'The step limit for this run has been reached.' : 'The token budget for this task is nearly exhausted.';
   const notice = closing
     ? [parseMessage({ id: context.deps.ids.next('message'), role: 'system', content: [{ type: 'text', text: `${limit} ${CLOSE_NOTICE}` }] })]
-    : [...recoveryInstructions(context), ...continuationInstructions(context)];
+    : recoveryInstructions(context);
   return [...(context.input.instructions ?? []), ...notice];
 }
 

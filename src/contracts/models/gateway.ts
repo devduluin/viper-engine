@@ -34,11 +34,6 @@ export interface ModelRequest {
   readonly maxOutputTokens: number;
   readonly deadlineAt?: number;
   readonly responseSchema?: JsonObject;
-  /**
-   * A host check must accept the answer before the user sees it, so no provisional text may be published. Part of the
-   * request, not of the call options: host wrappers rebuild the options and would drop it.
-   */
-  readonly withholdText?: true;
 }
 
 export type ModelFailureCode = 'authentication_required' | 'permission' | 'rate_limited' | 'timeout'

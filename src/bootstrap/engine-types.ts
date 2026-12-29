@@ -30,7 +30,6 @@ export interface ClientToolsConfig {
    */
   readonly onResult?: (record: ClientToolRecord) => void;
 }
-export type { OutcomeEvidence, OutcomeVerdict, OutcomeVerifier } from '../agent/runtime/verification.js';
 
 export interface ViperEngineOptions {
   /** Maximum preceding user turns in a worker checkpoint; 0 includes all history. */
@@ -43,16 +42,6 @@ export interface ViperEngineOptions {
   readonly sharedTaskTokenBudget?: boolean;
   readonly defaultBudgetMode?: import('../contracts/models/budget-profiles.js').BudgetMode;
   readonly model: EngineModel;
-  /**
-   * Bind to trusted task metadata. Recreate the same check on each delivery, including resume. The check must return
-   * `covers_later_messages` once the user wrote again during the run (steering, answers); `true` is then not enough.
-   * `unfinished` and `uncertain` give the run bounded extra steps (evals/loop/README.md, Continuing).
-   */
-  readonly outcomeVerifier?: (scope: TrustedScope, checkpoint: RunCheckpoint) =>
-    import('../agent/runtime/verification.js').OutcomeVerifier | undefined;
-  /** Only for stable lookups. Confirm that the given query exhausts the requested search. */
-  readonly exhaustedRead?: (scope: TrustedScope, checkpoint: RunCheckpoint) =>
-    import('../agent/runtime/verification.js').ExhaustedRead | undefined;
   /** A host-owned task may use isolated text execution with a bound prompt and no tool ports. */
   readonly isolatedTask?: (scope: TrustedScope, checkpoint: RunCheckpoint) => Promise<readonly Message[] | undefined>;
   readonly resolveRunModel?: (pinned?: { readonly provider: string; readonly model: string },

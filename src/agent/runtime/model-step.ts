@@ -9,7 +9,6 @@ import { BudgetExceeded } from '../policies/limits.js';
 import { BUDGET_CLOSING_NOTICE, STEP_CLOSING_NOTICE } from './outcome.js';
 import { TaskTokenAdmissionDenied } from '../policies/token-budget.js';
 import type { TaskTokenUsage } from '../../contracts/state/task-tokens.js';
-import { judgedAnswer } from './continuation.js';
 import { normalizeDecision, type ModelStep } from './model-decision.js';
 
 /**
@@ -117,19 +116,16 @@ async function startModelCall(context: StepContext, prepared: Prepared, closing:
 
 async function dispatchDecision(context: StepContext, prepared: Prepared, closing: boolean, task?: TaskTokenUsage): Promise<ModelStep> {
   const reservation = await startModelCall(context, prepared, closing, task);
-  const request = Object.freeze({ ...prepared.request, maxOutputTokens: reservation.output,
-    ...(context.input.verifyOutcome === undefined ? {} : { withholdText: true as const }) });
+  const request = Object.freeze({ ...prepared.request, maxOutputTokens: reservation.output });
   const result = await generate(context, request, closing);
   const limit = context.budget.output('model', result);
   const usage = parseModelUsage(result.usage);
   context.budget.tokens.settle(reservation.reserved, usage, !result.ok && result.error.unbilled === true);
   await finishModelCall(context, request.modelCallId, result, usage);
   assertDispatchAllowed(context, limit);
-  if (!closing) assertOutputTokens(usage, reservation.output);
-  const step = closing ? closeDecision(context, result) : await workResult(context, result, task !== undefined);
-  if (step.kind !== 'decision' || step.decision.kind === 'tool_calls') return step;
-  const answer = await judgedAnswer(context, { assistant: step.assistant, decision: step.decision }, closing);
-  return answer === undefined ? { kind: 'next_step' } : { kind: 'decision', ...answer };
+  if (closing) return closeDecision(context, result);
+  assertOutputTokens(usage, reservation.output);
+  return workResult(context, result, task !== undefined);
 }
 
 function finishModelCall(context: StepContext, modelCallId: ModelRequest['modelCallId'], result: ModelResult, usage: ModelUsage) {
@@ -149,7 +145,7 @@ async function workResult(context: StepContext, result: ModelResult, shared: boo
   if (!result.ok) return { kind: 'failure', failure: result.error };
   if (shared && result.decision.kind === 'tool_calls') {
     const left = await context.deps.taskTokens?.();
-    if (left !== undefined && !tokens.canFit(0, 1, left.workRemaining)) return { kind: 'next_step' };
+    if (left !== undefined && !tokens.canFit(0, 1, left.workRemaining)) return { kind: 'budget_boundary' };
   }
   return normalizeDecision(context, result.decision);
 }

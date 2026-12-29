@@ -8,7 +8,7 @@ import type { RunLoopDependencies, RunLoopInput } from './types.js';
 import { resolveContextBudget } from '../../contracts/context/budget.js';
 import { parseContextCheckpoint } from '../../contracts/context/parse-checkpoint.js';
 import { assertContextCheckpoint } from '../context/checkpoint.js';
-import { parseRecoveryState } from './recovery-state.js';
+import { parseRecoveryState } from './recovery.js';
 
 function contextState(input: RunLoopInput) {
   const saved = input.resume?.contextCheckpoint;
