@@ -99,6 +99,9 @@ test('the full form keeps every rule: whole description, argument notes and limi
   assert.equal(toolSignature(fill, true),
     `sheet__fill{fills:{formula:string<^=.+> /*Formula with {row} replaced by each row number.*/}[](..1)} - ${long}`);
   assert.doesNotMatch(toolSignature(fill), /replaced by each row/);
-  const plan = planCompactTools(modelRequest(undefined, withTools([...stable.slice(0, -1), fill])), { ...options, fullText: true });
-  assert.match(plan?.request.tools.at(-1)?.description ?? '', /\{row\} replaced by each row number/);
+  const plan = planCompactTools(modelRequest(undefined, withTools([...stable.slice(0, -1), fill])), 
+    { ...options, fullText: name => name.startsWith('sheet__') });
+  const listed = plan?.request.tools.at(-1)?.description ?? '';
+  assert.match(listed, /\{row\} replaced by each row number/);
+  assert.match(listed, /os__rare_1\{id:string\} - Purpose/);
 });
