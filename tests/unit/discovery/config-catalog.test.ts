@@ -4,6 +4,7 @@ import { parseToolDiscoveryConfig } from '../../../src/bootstrap/tool-discovery-
 import { ToolDiscovery } from '../../../src/agent/discovery/controller.js';
 import { TOOL_SEARCH_NAME } from '../../../src/contracts/discovery/state.js';
 import { runtimeTool } from '../runtime/harness.js';
+import type { JsonObject } from '../../../src/contracts/messages/json.js';
 import { testContext, testScope } from '../../support/agent/setup.js';
 
 const context = testContext();
@@ -27,4 +28,11 @@ test('catalog rejects a different owner, reserved alias and size overflow', () =
   assert.throws(() => new ToolDiscovery(toolSet(2), testScope('other'), context.runId), /scope/i);
   assert.throws(() => new ToolDiscovery([runtimeTool(TOOL_SEARCH_NAME)], context.scope, context.runId), /Reserved/);
   assert.throws(() => new ToolDiscovery(toolSet(3), context.scope, context.runId, { catalogMaxTools: 2 }), /catalog limit/);
+});
+test('a server that shuffles the fields of a schema never changes the bytes the model gets', () => {
+  const tool = runtimeTool('workin__docs_read');
+  const offered = (inputSchema: JsonObject) => JSON.stringify(new ToolDiscovery([{ ...tool, definition: { ...tool.definition, inputSchema } }],
+    context.scope, context.runId).index.modelTools);
+  assert.equal(offered({ required: ['id'], properties: { page: { minimum: 0, type: 'integer' }, id: { description: 'x', type: 'string' } }, type: 'object' }),
+    offered({ type: 'object', properties: { id: { type: 'string', description: 'x' }, page: { type: 'integer', minimum: 0 } }, required: ['id'] }));
 });
