@@ -39,7 +39,7 @@ function typeOf(schema: unknown, depth: number, full: boolean): string {
   if (Array.isArray(schema['enum'])) return schema['enum'].map(value => JSON.stringify(value)).join('|');
   if ('const' in schema) return JSON.stringify(schema['const']);
   const union = schema['anyOf'] ?? schema['oneOf'];
-  if (Array.isArray(union)) return union.map(item => typeOf(item, depth, full)).join('|');
+  if (Array.isArray(union)) return union.map(item => `${typeOf(item, depth, full)}${full ? note(item) : ''}`).join('|');
   if (schema['type'] === 'array') return arrayOf(schema, depth, full);
   if (isObject(schema['properties'])) return depth >= (full ? FULL_DEPTH : MAX_DEPTH) ? 'object' : fields(schema, depth + 1, full);
   return plainType(schema, full);

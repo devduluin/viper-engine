@@ -53,7 +53,13 @@ test('requests with native deferred tools pass unchanged; other Claude models ge
 });
 
 test('broken dispatcher arguments stay a dispatcher call, which the engine refuses so the model can correct itself', async () => {
-  const result = await withCompactTools(plain({ name: 'os__rare_4', arguments: '{bad' }).gateway, { eagerNames: ['grep'] }).generate(request());
-  assert.ok(result.ok && result.decision.kind === 'tool_calls');
-  assert.equal(result.decision.calls[0]?.name, DISPATCH_TOOL_NAME);
+  const answer = async (args: unknown) => {
+    const result = await withCompactTools(plain(args).gateway, { eagerNames: ['grep'] }).generate(request());
+    assert.ok(result.ok && result.decision.kind === 'tool_calls');
+    return result.decision.calls[0];
+  };
+  for (const args of [{ name: 'os__rare_4', arguments: '{bad' }, { name: '  ', arguments: {} }, { name: 'os__rare_4', arguments: '{"x":1e999}' }]) {
+    assert.equal((await answer(args))?.name, DISPATCH_TOOL_NAME);
+  }
+  for (const empty of ['', null]) assert.deepEqual((await answer({ name: 'os__rare_4', arguments: empty }))?.arguments, {});
 });

@@ -101,6 +101,7 @@ function announced(message: ToolResultMessage, tools: readonly ModelToolDefiniti
 
 function innerArguments(input: Record<string, unknown>): unknown {
   const inner = input['arguments'];
+  if (inner === null || (typeof inner === 'string' && inner.trim() === '')) return {};
   if (inner === undefined) return Object.fromEntries(Object.entries(input).filter(([key]) => key !== 'name'));
   return typeof inner === 'string' ? JSON.parse(inner) as unknown : inner;
 }
@@ -109,8 +110,9 @@ function innerArguments(input: Record<string, unknown>): unknown {
  * unknown-tool error and the model can correct itself. */
 function restore(call: WireCall): WireCall {
   if (call.name !== DISPATCH_TOOL_NAME || !isObject(call.arguments)) return call;
-  const name = call.arguments['name'];
-  if (typeof name !== 'string' || name.length === 0) return call;
+  const target = call.arguments['name'];
+  const name = typeof target === 'string' ? target.trim() : '';
+  if (name.length === 0) return call;
   try {
     const inner = innerArguments(call.arguments);
     return isObject(inner) ? { id: call.id, name, arguments: inner } : call;

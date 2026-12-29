@@ -1,12 +1,18 @@
+import type { ToolCall } from '../../contracts/messages/message.js';
 import type { ModelDecision } from '../../contracts/models/decision.js';
 import type { ModelGateway, ModelRequest, ModelResult } from '../../contracts/models/gateway.js';
 import { parseToolCall } from '../../contracts/messages/parse-message.js';
 import type { CompactPlan, CompactToolsOptions } from './openai/compact-tools.js';
 import { planCompactTools } from './openai/compact-tools.js';
 
+/** A call that cannot be restored stays a dispatcher call: the engine refuses it as an unknown tool and the model corrects itself. */
+function restoredCall(call: ToolCall, plan: CompactPlan): ToolCall {
+  try { return parseToolCall(plan.restore(call)); } catch { return call; }
+}
+
 function restored(decision: ModelDecision, plan: CompactPlan): ModelDecision {
   if (decision.kind !== 'tool_calls') return decision;
-  return { ...decision, calls: decision.calls.map(call => parseToolCall(plan.restore(call))) };
+  return { ...decision, calls: decision.calls.map(call => restoredCall(call, plan)) };
 }
 
 /**
@@ -23,13 +29,7 @@ export function withCompactTools(gateway: ModelGateway, options: CompactToolsOpt
       const plan = native(request) ? undefined : planCompactTools(request, options);
       if (plan === undefined) return gateway.generate(request, callOptions);
       const result = await gateway.generate(plan.request, callOptions);
-      if (!result.ok) return result;
-      try {
-        return { ...result, decision: restored(result.decision, plan) };
-      } catch {
-        return { ok: false, usage: result.usage,
-          error: { code: 'invalid_response', message: 'Model returned an invalid tool call', retryable: false } };
-      }
+      return result.ok ? { ...result, decision: restored(result.decision, plan) } : result;
     },
   };
 }
