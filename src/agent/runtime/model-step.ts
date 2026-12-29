@@ -11,6 +11,12 @@ import { TaskTokenAdmissionDenied } from '../policies/token-budget.js';
 import type { TaskTokenUsage } from '../../contracts/state/task-tokens.js';
 import { normalizeDecision, type ModelStep } from './model-decision.js';
 
+/**
+ * Tells the user the answer is not the end. viper-ui replaces a whole message that says "Ketik lanjut" next to a limit by its
+ * limit card, which would hide this answer, so the wording must not match that rule (QuotaLimitAlert.isLimitNotice).
+ */
+const CONTINUE_HINT = '\n\nPekerjaan ini belum selesai. Kirim **lanjut** untuk meneruskan dari titik ini.';
+
 export type { StepContext } from './types.js';
 
 type Prepared = Awaited<ReturnType<typeof prepareModelContext>>;
@@ -158,5 +164,5 @@ function closeDecision(context: StepContext, result: ModelResult): ModelStep {
   if (step.kind !== 'decision' || step.decision.kind !== 'final') throw new BudgetExceeded('token_limit');
   return { ...step, assistant: { ...step.assistant,
     content: [{ type: 'json', data: { viperRunNotice: context.budget.isFinalStep() ? STEP_CLOSING_NOTICE : BUDGET_CLOSING_NOTICE } },
-      ...step.assistant.content] } };
+      ...step.assistant.content, { type: 'text', text: CONTINUE_HINT }] } };
 }

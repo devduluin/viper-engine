@@ -52,7 +52,8 @@ test('requests with native deferred tools pass unchanged; other Claude models ge
   assert.deepEqual(seen.map(item => item.tools.length), [tools.length, 3]);
 });
 
-test('broken dispatcher arguments fail as an invalid response instead of throwing', async () => {
+test('broken dispatcher arguments stay a dispatcher call, which the engine refuses so the model can correct itself', async () => {
   const result = await withCompactTools(plain({ name: 'os__rare_4', arguments: '{bad' }).gateway, { eagerNames: ['grep'] }).generate(request());
-  assert.ok(!result.ok && result.error.code === 'invalid_response');
+  assert.ok(result.ok && result.decision.kind === 'tool_calls');
+  assert.equal(result.decision.calls[0]?.name, DISPATCH_TOOL_NAME);
 });

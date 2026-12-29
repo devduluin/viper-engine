@@ -51,7 +51,12 @@ export class TokenBudget {
     const closingPrompt = Math.min(input + FRAMING_TOKENS, Math.floor(this.maximum / 4));
     return this.remaining < this.promptCost(input) + workOutput + closingPrompt + closingOutput;
   }
-  /** `input` already carries a fixed allowance per media block (context/media.ts), so media no longer rejects the step. */
+  /**
+   * `input` already carries a fixed allowance per media block (context/media.ts), so media no longer rejects the step.
+   * The cached part is an expectation, not a promise. A miss (the closing call has no tools, or a found tool changed the list) can take
+   * the run past its maximum by about one prompt; the run then stops at once. Reserving at full weight instead would end every long
+   * conversation without an answer.
+   */
   reserve(input: number, requestedOutput: number, available = this.remaining) {
     if (!this.enabled) return { output: requestedOutput, reserved: 0 };
     const prompt = this.promptCost(input); // Input estimates are not a billing guarantee.

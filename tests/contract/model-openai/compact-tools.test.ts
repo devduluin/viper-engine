@@ -56,9 +56,12 @@ test('a tool found by search arrives in the search result and leaves the tool li
   const result = after?.request.messages[2];
   assert.ok(result?.role === 'tool');
   assert.match(JSON.stringify(result.content[1]), /mail__send\{id:string\}/);
-  // Its search result is gone (compacted history): the signature moves back into the list instead of disappearing.
-  const compacted = planCompactTools(modelRequest([modelUser], withTools([...stable, tool('mail__send')])), options);
-  assert.match(compacted?.request.tools.at(-1)?.description ?? '', /mail__send\{/);
+  // Its search result is gone (compacted history, or found in an earlier run): the signature follows the user's message, the list stays.
+  const carried = planCompactTools(modelRequest([modelUser], withTools([...stable, tool('mail__send')])), options);
+  assert.ok(carried);
+  assert.deepEqual(carried.request.tools, before?.request.tools);
+  assert.deepEqual(carried.request.messages[0]?.content.slice(0, modelUser.content.length), modelUser.content);
+  assert.match(JSON.stringify(carried.request.messages[0]?.content.at(-1)), /mail__send\{id:string\}/);
 });
 
 test('sloppy dispatcher arguments still reach the right tool and a missing name is not guessed', () => {
@@ -68,6 +71,7 @@ test('sloppy dispatcher arguments still reach the right tool and a missing name 
   assert.deepEqual(call({ name: 'os__rare_1', arguments: '{"id":"x"}' }), { id: 'c', name: 'os__rare_1', arguments: { id: 'x' } });
   assert.deepEqual(call({ name: 'os__rare_1', id: 'x' }), { id: 'c', name: 'os__rare_1', arguments: { id: 'x' } });
   assert.equal(call({ arguments: {} }).name, DISPATCH_TOOL_NAME);
+  assert.equal(call({ name: 'os__rare_1', arguments: '{bad' }).name, DISPATCH_TOOL_NAME);
   assert.equal(restore({ id: 'c', name: 'os__grep', arguments: {} }).name, 'os__grep');
 });
 
@@ -75,6 +79,9 @@ test('nothing changes without the option, without tool search, or for a short to
   assert.equal(planCompactTools(modelRequest(undefined, withTools(stable)), undefined), undefined);
   assert.equal(planCompactTools(modelRequest(undefined, { tools: stable.slice(1) }), options), undefined);
   assert.equal(planCompactTools(modelRequest(undefined, { tools: stable.slice(0, 6) }), options), undefined);
+  // Tools found during the run do not count: the list must not change its form halfway.
+  const short = [...stable.slice(0, 6), ...Array.from({ length: 9 }, (_, index) => tool(`mail__late_${index}`))];
+  assert.equal(planCompactTools(modelRequest(undefined, { tools: short, stableToolCount: 6 }), options), undefined);
 });
 
 test('signatures keep required marks, choices, lists and nested objects', () => {
@@ -82,4 +89,16 @@ test('signatures keep required marks, choices, lists and nested objects', () => 
     a: { enum: ['x', 'y'] }, b: { type: 'array', items: { type: 'string' } }, c: { anyOf: [{ type: 'string' }, { type: 'number' }] },
     d: { type: 'object', properties: { e: { type: 'boolean' } } }, f: { type: 'integer', minimum: 1, maximum: 50 }, g: { type: 'number', minimum: 0 } } } }),
   't{a:"x"|"y", b?:string[], c?:string|number, d?:{e?:boolean}, f?:integer(1..50), g?:number(0..)}');
+});
+
+test('the full form keeps every rule: whole description, argument notes and limits', () => {
+  const long = `Fill cells. ${'Keep the header row. '.repeat(20)}Never overwrite totals.`;
+  const fill: ModelToolDefinition = { name: 'sheet__fill', description: long, inputSchema: { type: 'object', required: ['fills'], properties: {
+    fills: { type: 'array', maxItems: 1, items: { type: 'object', required: ['formula'], properties: {
+      formula: { type: 'string', pattern: '^=.+', description: 'Formula with {row} replaced by each row number.' } } } } } } };
+  assert.equal(toolSignature(fill, true),
+    `sheet__fill{fills:{formula:string<^=.+> /*Formula with {row} replaced by each row number.*/}[](..1)} - ${long}`);
+  assert.doesNotMatch(toolSignature(fill), /replaced by each row/);
+  const plan = planCompactTools(modelRequest(undefined, withTools([...stable.slice(0, -1), fill])), { ...options, fullText: true });
+  assert.match(plan?.request.tools.at(-1)?.description ?? '', /\{row\} replaced by each row number/);
 });

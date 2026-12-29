@@ -69,7 +69,8 @@ test('near the token ceiling one closing call preserves tool evidence and omits 
   assert.match(JSON.stringify(closing.messages), /token budget.*nearly exhausted/);
   assert.match(JSON.stringify(closing.messages), /original tool result/);
   assert.match(JSON.stringify(result.messages), /verifikasi hasil/);
-  assert.match(JSON.stringify(result.messages), /token_budget_closing/);
+  assert.match(JSON.stringify(result.messages), /token_budget_closing.*Kirim \*\*lanjut\*\*/);
+  assert.doesNotMatch(JSON.stringify(result.messages), /Ketik \*\*lanjut/, 'viper-ui would replace the answer by its limit card');
 });
 
 test('a closing model that attempts another tool receives a plain budget stop without dispatch', async () => {

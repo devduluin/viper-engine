@@ -139,3 +139,9 @@ test('output omission retains known error or unknown evidence rather than conver
     assert.equal(mcp.calls.length, 1);
   }
 });
+
+test('a switch that is off is not stored in the limits, so an older engine can resume the run', () => {
+  assert.equal(Object.hasOwn(resolveRunLimits(), 'reserveFinalStep'), false);
+  assert.equal(Object.hasOwn(resolveRunLimits({ reserveFinalStep: false }), 'reserveFinalStep'), false);
+  assert.equal(resolveRunLimits({ reserveFinalStep: true }).reserveFinalStep, true);
+});

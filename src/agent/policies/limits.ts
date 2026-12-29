@@ -28,6 +28,11 @@ export class BudgetExceeded extends Error {
   constructor(readonly reason: BudgetReason) { super(reason); this.name = 'BudgetExceeded'; }
 }
 
+/** Limits are stored in every checkpoint: a switch that is off is left out, so the engine before it can still resume the run after a rollback. */
+function storedLimits({ reserveFinalStep, ...limits }: RunLimits): RunLimits {
+  return reserveFinalStep === true ? { ...limits, reserveFinalStep } : limits;
+}
+
 export function resolveRunLimits(input: Partial<RunLimits> = {}): RunLimits {
   const result = { ...DEFAULT_RUN_LIMITS, ...input };
   for (const [name, value] of Object.entries(result)) {
@@ -37,5 +42,5 @@ export function resolveRunLimits(input: Partial<RunLimits> = {}): RunLimits {
     } else if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new RangeError(`Invalid run limit: ${name}`);
   }
   if (result.maxDurationMs > 2_147_483_647) throw new RangeError('Run duration exceeds timer range');
-  return Object.freeze(result);
+  return Object.freeze(storedLimits(result));
 }
