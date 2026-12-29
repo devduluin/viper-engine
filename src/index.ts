@@ -43,6 +43,8 @@ export type { AnthropicToolSearchOptions, AnthropicToolSearchReplay, CompactTool
 export { createModelTitler } from './bootstrap/conversation-titles.js';
 export type { ClientToolRecord } from './bootstrap/engine-types.js';
 export type { EngineModel, ConfiguredModel } from './bootstrap/configured-model.js';
+export { withOutputFilter } from './bootstrap/output-filter.js';
+export type { OutputFilter, OutputFilterContext } from './bootstrap/output-filter.js';
 export { EngineSetupError } from './bootstrap/mcp-tools.js';
 export type { ConnectionBinding } from './bootstrap/mcp-tools.js';
 export { createEngineHttpServer, persistedRunInstructions } from './bootstrap/http.js';

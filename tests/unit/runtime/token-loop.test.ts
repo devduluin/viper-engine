@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { harness, run, StubMcp, success, finalText, callsOf } from './harness.js';
+import { harness, run, runtimeTool, StubMcp, success, finalText, callsOf } from './harness.js';
 import { initialState, encodeState, decodeState } from '../../../src/application/durable/state.js';
 import { TaskTokenAdmissionDenied } from '../../../src/agent/policies/token-budget.js';
 import type { RuntimeEvent } from '../../../src/agent/runtime/types.js';
@@ -21,6 +21,26 @@ test('provider reconciliation blocks the next step, preserves successful tool re
   const result = await run(h);
   assert.equal(h.model.requests.length, 1); assert.equal(result.status, 'partial');
   assert.equal(result.reason, 'token_limit'); assert.match(JSON.stringify(result.messages), /records/);
+  // The notice says work was done, not that nothing is finished.
+  assert.match(JSON.stringify(result.messages.at(-1)), /Sebagian langkah sudah berhasil/);
+});
+test('a limit after a successful action names it by title, never as unfinished work or by internal name', async () => {
+  const titled = (alias: string, title: string) => {
+    const tool = runtimeTool(alias);
+    return { ...tool, definition: { ...tool.definition, title } };
+  };
+  const frame = { ...callsOf(['c1', 'find_employee'], ['c2', 'create_schedule']), usage: {
+    source: 'provider', inputTokens: 3000, outputTokens: 1, totalTokens: 3001,
+  } as const };
+  const h = harness([frame, finalText('Must not be called')], new StubMcp(() => success({ ok: true })),
+    { input: { limits: { maxTotalTokens: 5000 },
+      tools: [titled('find_employee', 'Cari karyawan'), titled('create_schedule', 'Buat jadwal shift')] } });
+  const result = await run(h);
+  assert.equal(result.status, 'partial');
+  const notice = JSON.stringify(result.messages.at(-1));
+  assert.match(notice, /Langkah yang sudah berhasil: \*\*Cari karyawan\*\*, \*\*Buat jadwal shift\*\*/);
+  assert.match(notice, /lanjut/);
+  assert.doesNotMatch(notice, /create_schedule|find_employee|belum dipastikan selesai/);
 });
 test('saved run limits and cumulative token reservations survive serialization despite later env changes', () => {
   const plan = { model: 'test', maxModelCalls: 6, maxOutputTokens: 1024, limits: { maxTotalTokens: 30000 } };
@@ -61,7 +81,8 @@ test('a closing model that attempts another tool receives a plain budget stop wi
   const result = await run(h);
   assert.equal(result.reason, 'token_limit');
   assert.equal(mcp.calls.length, 1);
-  assert.doesNotMatch(JSON.stringify(result.messages), /ketik.*lanjut/i);
+  // The clients show their continue button on this wording.
+  assert.match(JSON.stringify(result.messages.at(-1)), /token_budget_closing.*Sebagian langkah sudah berhasil.*batas token.*Ketik \*\*lanjut/);
 });
 
 test('a growing run compacts in batches and keeps working with the latest tool evidence', async () => {
@@ -148,7 +169,7 @@ test('exhaustion and failure of the closing model both persist a short partial m
     assert.equal(h.model.requests.length, remaining === 0 ? 0 : 1);
     assert.equal(result.status, 'partial');
     assert.equal(result.reason, 'token_limit');
-    assert.match(JSON.stringify(result.messages), /token_budget_closing.*Batas token tercapai.*Progres sudah tersimpan/);
+    assert.match(JSON.stringify(result.messages), /token_budget_closing.*batas token.*Ketik \*\*lanjut/);
   }
 });
 
@@ -159,6 +180,20 @@ test('an unexpected closing provider exception still leaves a user-visible parti
   const result = await run({ ...h, deps: { ...h.deps, model: { capabilities: h.model.capabilities,
     generate: async () => { throw new Error('private provider diagnostic'); } } } });
   assert.equal(result.status, 'partial');
-  assert.match(JSON.stringify(result.messages), /Progres sudah tersimpan/);
+  assert.match(JSON.stringify(result.messages), /batas token.*Ketik \*\*lanjut/);
   assert.doesNotMatch(JSON.stringify(result.messages), /private provider diagnostic/);
+});
+
+test('a conversation above half the budget still works with tools, then closes instead of stopping hard', async () => {
+  const history = 'percakapan lama '.repeat(11_000);
+  const cached = (id: string, cacheReadTokens: number) => ({ ...callsOf([id, 'lookup', { id }]), usage: {
+    source: 'provider', inputTokens: 60_000, outputTokens: 200, totalTokens: 60_200, cacheReadTokens, cacheWriteTokens: 60_000 - cacheReadTokens,
+  } as const });
+  const mcp = new StubMcp(() => success({ evidence: 'ok' }));
+  const h = harness([cached('a', 0), cached('b', 59_000), finalText('Selesai')], mcp, { input: {
+    maxOutputTokens: 2048, limits: { maxTotalTokens: 100_000 }, instructions: [{ id: 'long' as never, role: 'system', content: [{ type: 'text', text: history }] }] } });
+  const result = await run(h);
+  assert.ok(h.model.requests[0]!.tools.length > 0, 'the first call keeps its tools');
+  assert.equal(mcp.calls.length, 2);
+  assert.notEqual(result.reason, 'token_limit');
 });

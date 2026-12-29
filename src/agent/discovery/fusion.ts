@@ -1,6 +1,15 @@
 import { searchCatalog } from './search.js';
 import type { SearchDocument } from './search.js';
 
+/** Tools the query names outright. BM25 length normalization can rank a tool with a large schema below others even for its own name. */
+function namedTools(documents: readonly SearchDocument[], queries: readonly string[], source: string | undefined): SearchDocument[] {
+  const named = new Set(queries.flatMap(value => value.split(/[\s,]+/)));
+  return documents.filter(item => {
+    const alias = item.tool.name.toLowerCase();
+    return (source === undefined || item.source === source) && (named.has(alias) || named.has(alias.slice(alias.indexOf('__') + 2)));
+  });
+}
+
 /** Reciprocal-rank fusion across equivalent query rankings or retrieval signals. */
 export function fuseSearchRanks(lists: readonly (readonly SearchDocument[])[], limit: number): SearchDocument[] {
   const scores = new Map<SearchDocument, number>();
@@ -16,8 +25,9 @@ export function fuseSearchRanks(lists: readonly (readonly SearchDocument[])[], l
 export function searchAlternatives(documents: readonly SearchDocument[], query: string,
   alternatives: readonly string[], source: string | undefined, limit: number): SearchDocument[] {
   const queries = [...new Set([query, ...alternatives].map(value => value.trim().toLowerCase()))];
-  if (queries.length === 1) return searchCatalog(documents, query, source, limit);
-  return fuseSearchRanks(queries.map(wording => searchCatalog(documents, wording, source, limit)), limit);
+  const ranked = queries.length === 1 ? searchCatalog(documents, query, source, limit)
+    : fuseSearchRanks(queries.map(wording => searchCatalog(documents, wording, source, limit)), limit);
+  return [...new Set([...namedTools(documents, queries, source), ...ranked])].slice(0, limit);
 }
 
 /** Give each capability a chance before filling the shared limit with lower-ranked results. */
