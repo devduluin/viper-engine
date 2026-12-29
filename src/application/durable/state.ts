@@ -3,7 +3,7 @@ import type { JsonObject } from '../../contracts/messages/json.js';
 import { parseId } from '../../contracts/identity/ids.js';
 import type { ModelCallId, StepId } from '../../contracts/identity/ids.js';
 import type { ModelRecoveryState, RunLoopInput } from '../../agent/runtime/types.js';
-import { parseRecoveryState } from '../../agent/runtime/recovery.js';
+import { parseRecoveryState } from '../../agent/runtime/recovery-state.js';
 import type { ToolCallReport } from '../../agent/execution/dispatch.js';
 import { parseBudgetState } from '../../agent/policies/budget-state.js';
 import type { BudgetState } from '../../agent/policies/budget-state.js';

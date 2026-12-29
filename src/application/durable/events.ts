@@ -106,6 +106,8 @@ function modelStart(session: DurableSession, event: Extract<RuntimeEvent, { type
 function message(session: DurableSession, event: Extract<RuntimeEvent, { type: 'message_appended' }>): JournalCommand[] {
   const commands = [...steeringConsumption(session, event.message), ...session.messages([event.message])];
   if (event.decision === undefined) return commands;
+  // The previous tool step was already closed. Commit the answer and phase together, without a phantom model step.
+  if (event.decision === 'host_final') { session.state.phase = 'final'; return commands; }
   session.state.phase = event.decision === 'tool_calls' ? 'calls' : event.decision === 'needs_input' ? 'input' : 'final';
   if (session.state.stepId === undefined) throw new Error('Assistant decision has no step');
   commands.push({ kind: 'step_finish', input: { runId: session.claim.runId, stepId: session.state.stepId,

@@ -3,6 +3,7 @@ import { rejectAsk } from './ask-user-step.js';
 import type { ModelDecision } from '../../contracts/models/decision.js';
 import type { StepContext } from './model-step.js';
 import { requestDecision } from './model-step.js';
+import { exhaustedAnswer } from './no-progress.js';
 import { finalAnswerStop } from './outcome.js';
 import { RunInterrupted } from '../policies/control.js';
 import { BudgetExceeded } from '../policies/limits.js';
@@ -15,7 +16,8 @@ import { runClientTools } from './client-tools.js';
 import { runMemoryTools } from './memory-tools.js';
 import { appendAgentReports, runAgentTools } from './agent-tools.js';
 import { executeBatchCalls } from './hybrid-tools.js';
-import { limitNotice, recoverModelFailure, settleRecovery, transientRetryWait, unavailableNotice } from './recovery.js';
+import { reconciling } from './continuation.js';
+import { emitRecoveryChange, limitNotice, recoverModelFailure, settleRecovery, transientRetryWait, unavailableNotice } from './recovery.js';
 import { delay } from '../../shared/async/delay.js';
 
 /**
@@ -57,6 +59,7 @@ async function guardedStep(context: StepContext): Promise<RunStop | undefined> {
 export async function withLimitNotice(context: StepContext, stop: RunStop): Promise<RunStop> {
   const notice = limitNotice(context, stop.reason);
   if (notice !== undefined) await appendRuntimeMessages(context, [notice]);
+  if (reconciling(context)) return { status: 'partial', reason: 'unverified_outcome' };
   const closingLimit = stop.reason === 'token_limit' || (stop.reason === 'step_limit' && context.budget.limits.reserveFinalStep);
   return closingLimit && notice !== undefined ? { ...stop, status: 'partial' } : stop;
 }
@@ -69,7 +72,7 @@ function preflight(context: StepContext): RunStop | undefined {
   return undefined;
 }
 
-export async function appendRuntimeMessages(context: StepContext, messages: readonly Message[], decision?: ModelDecision['kind']): Promise<void> {
+export async function appendRuntimeMessages(context: StepContext, messages: readonly Message[], decision?: ModelDecision['kind'] | 'host_final'): Promise<void> {
   for (const message of messages) {
     context.state.history.push(message);
     context.state.appended.push(message);
@@ -92,11 +95,6 @@ export async function appendSteering(context: StepContext): Promise<boolean> {
 
 function preflightStop(context: StepContext, stop: RunStop): Promise<RunStop> | RunStop {
   return stop.status === 'failed' ? withLimitNotice(context, stop) : stop;
-}
-
-async function emitRecoveryChange(context: StepContext, before: StepContext['state']['recovery']) {
-  if (context.state.recovery === before) return;
-  await context.emit({ type: 'model_recovery_updated', ...(context.state.recovery === undefined ? {} : { recovery: context.state.recovery }) });
 }
 
 async function recovering(context: StepContext, step: Awaited<ReturnType<typeof requestDecision>>): Promise<boolean> {
@@ -129,6 +127,11 @@ async function runStep(context: StepContext): Promise<RunStop | undefined> {
   if (blocked !== undefined) return preflightStop(context, blocked);
   await appendSteering(context);
   await appendAgentReports(context);
+  const answer = exhaustedAnswer(context);
+  if (answer) {
+    await appendRuntimeMessages(context, [answer], 'host_final');
+    return concludeAnswer(context, { kind: 'final', content: answer.content }, context.control.check());
+  }
   context.budget.step();
   context.state.modelCalls += 1;
   const step = await requestDecision(context);
@@ -138,14 +141,13 @@ async function runStep(context: StepContext): Promise<RunStop | undefined> {
     case 'cancelled': return { status: 'cancelled', reason: 'cancelled' };
     case 'failure': return modelFailureStop(context, { status: 'failed', reason: 'model_failure', modelFailure: step.failure });
     case 'invalid': return { status: 'failed', reason: 'invalid_model_response' };
-    case 'budget_boundary': return undefined;
+    case 'next_step': return undefined;
     case 'decision':
       await appendRuntimeMessages(context, [step.assistant], step.decision.kind);
       return handleRuntimeDecision(context, step.decision);
   }
 }
 
-/** A final answer or a question ends the run, unless it was interrupted or the user steered meanwhile. */
 async function concludeAnswer(context: StepContext, decision: Exclude<ModelDecision, { kind: 'tool_calls' }>,
   interrupted: ReturnType<StepContext['control']['check']>): Promise<RunStop | undefined> {
   if (interrupted !== undefined) return guardedStop(interrupted, context.state.reports);

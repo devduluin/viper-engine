@@ -53,6 +53,42 @@ async function setup(pool: SqlitePool) {
     messages: [parseMessage({ id: 'prompt', role: 'user', content: [{ type: 'text', text: 'Look it up' }] })] })).ok);
 }
 
+for (const mode of ['receipt', 'exhausted'] as const) {
+  test('durable run persists the verified outcome boundary: ' + mode, async () => {
+    const dir = await mkdtemp(path.join(process.cwd(), 'sqlite-guards-'));
+    const pool = new SqlitePool({ engine: path.join(dir, 'engine.db') });
+    try {
+      await setup(pool);
+      const proof = mode === 'receipt';
+      const frames = proof ? [finalText('SAVED')] : [
+        callsOf(['first', 'lookup', { limit: 10 }]), callsOf(['second', 'lookup', { limit: 20 }]),
+      ];
+      const model = new ScriptedModel(frames.map(result => ({ result })), clock);
+      const mcp = new StubMcp(() => success({ items: [], hasMore: false }));
+      const runner = createSqliteDurableRunDriver(pool, {
+        model, mcp, clock, ids, validator: acceptAll, provider: 'scripted', policy: { decide: () => 'execute' },
+        configure: async scope => ({ model: 'fixture', maxModelCalls: 6, maxOutputTokens: 100,
+          ...(proof ? { verifyOutcome: () => false } : { exhaustedRead: () => 'No matches.' }),
+          tools: [{ alias: 'lookup', context: { scope, connection: { id: tool.connectionId, serverId: tool.serverId } },
+            definition: { ref: tool, inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } } }] }),
+      });
+      const result = await runner.runOnce('worker-guard');
+      assert.equal(result.kind === 'settled' && result.reason, proof ? 'unverified_outcome' : 'final_answer');
+      const saved = await new SqliteCheckpointReader(pool).load(owner, runId);
+      assert.ok(saved.ok);
+      assert.equal(saved.value.run.status, proof ? 'partial' : 'completed');
+      assert.equal(saved.value.execution?.state['modelCalls'], frames.length);
+      assert.match(JSON.stringify(saved.value.history.at(-1)), proof ? /unverified_outcome/ : /No matches/);
+      assert.doesNotMatch(JSON.stringify(saved.value.history), /SAVED/);
+      assert.equal(mcp.calls.length, proof ? 0 : 2);
+      assert.deepEqual(await runner.runOnce('worker-next'), { kind: 'idle' });
+    } finally {
+      await pool.end();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+}
+
 test('durable worker pauses for approval and runs the approved call exactly once after reopening SQLite', async () => {
   const dir = await mkdtemp(path.join(process.cwd(), 'sqlite-durable-'));
   const engine = path.join(dir, 'engine.db');

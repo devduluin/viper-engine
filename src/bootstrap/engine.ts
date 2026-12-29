@@ -41,6 +41,7 @@ export function createViperEngine(pool: SqlPool, options: ViperEngineOptions) {
         limits: { ...settings.limits, maxTotalTokens: Math.min(settings.limits.maxTotalTokens, 24000),
           maxDurationMs: Math.min(settings.limits.maxDurationMs, 60000) }, context: settings.context };
       return { model: settings.model.model,
+      ...optional({ verifyOutcome: options.outcomeVerifier?.(scope, checkpoint), exhaustedRead: options.exhaustedRead?.(scope, checkpoint) }),
       maxModelCalls: settings.maxModelCalls, maxOutputTokens: settings.maxOutputTokens,
       tools: await discoverRuntimeTools(scope, await options.connections(scope, checkpoint), directory, mcp, settings),
       ...(options.instructions === undefined ? {} : { instructions: typeof options.instructions === 'function'

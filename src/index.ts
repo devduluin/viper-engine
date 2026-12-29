@@ -52,6 +52,7 @@ export { engineTransactionStores } from './bootstrap/api-database.js';
 export type { EngineHttpOptions } from './bootstrap/http.js';
 export { ApiFailure } from './contracts/api/failure.js';
 export type { ApiHandler, ApiCall, ApiOperation, ApiCursorPort } from './contracts/api/control.js';
+export type { OutcomeEvidence, OutcomeVerdict, OutcomeVerifier } from './bootstrap/engine-types.js';
 export { createEngineWorker } from './bootstrap/worker/index.js';
 export type { EngineWorkerOptions, WorkerEvent, WorkerHandle, WorkerStatus } from './bootstrap/worker/index.js';
 export { runWorkerUntilSignal } from './bootstrap/worker/process.js';

@@ -1,16 +1,17 @@
 import type { ToolCallReport } from '../execution/dispatch.js';
 import type { RunStop } from './types.js';
 import type { Message } from '../../contracts/messages/message.js';
+import { UNVERIFIED } from './verification.js';
 import { canonicalJson } from '../../shared/fingerprints/canonical-json.js';
 
 export const BUDGET_CLOSING_NOTICE = 'token_budget_closing';
 export const STEP_CLOSING_NOTICE = 'step_limit';
-export type ClosingNotice = typeof BUDGET_CLOSING_NOTICE | typeof STEP_CLOSING_NOTICE;
+export type ClosingNotice = typeof BUDGET_CLOSING_NOTICE | typeof STEP_CLOSING_NOTICE | typeof UNVERIFIED;
 
 function marker(block: Message['content'][number]): ClosingNotice | undefined {
   if (block.type !== 'json' || block.data === null || typeof block.data !== 'object' || !('viperRunNotice' in block.data)) return undefined;
   const notice = block.data.viperRunNotice;
-  return notice === BUDGET_CLOSING_NOTICE || notice === STEP_CLOSING_NOTICE ? notice : undefined;
+  return notice === BUDGET_CLOSING_NOTICE || notice === STEP_CLOSING_NOTICE || notice === UNVERIFIED ? notice : undefined;
 }
 
 function closingNotice(answer: Message | undefined): ClosingNotice | undefined {
@@ -118,8 +119,9 @@ export function finalAnswerStop(reports: readonly ToolCallReport[], answer?: Mes
   const failed = count('failed');
   if (count('unknown') > 0) return { status: 'partial', reason: 'unknown_outcome' };
   const closing = closingNotice(answer);
-  if (closing !== undefined) return { status: 'partial', reason: closing };
+  if (closing !== undefined && closing !== UNVERIFIED) return { status: 'partial', reason: closing };
   if (failed > 0 && succeeded === 0) return { status: 'failed', reason: 'tool_failures' };
+  if (closing === UNVERIFIED) return { status: 'partial', reason: closing };
   if (failed > 0) return unrecoveredFailures(reports, history) > 0
     ? { status: 'partial', reason: 'tool_failures' } : { status: 'completed', reason: 'recovered_tool_failures' };
   return { status: 'completed', reason: 'final_answer' };
