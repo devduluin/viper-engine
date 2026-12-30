@@ -39,7 +39,8 @@ export class ToolDiscovery {
   private modelTools() {
     const all = this.catalog.index.modelTools;
     return !this.enabled ? all : Object.freeze([searchDefinition(this.catalog.sources),
-      ...all.filter(tool => this.pinned(tool.name) || this.state.active.some(item => item.alias === tool.name))]);
+      ...all.flatMap(tool => this.pinned(tool.name) ? [tool]
+        : this.state.active.some(item => item.alias === tool.name) ? [Object.freeze({ ...tool, onDemand: true as const })] : [])]);
   }
   private pinned(alias: string): boolean {
     return this.state.settings.pinned.some(name => alias === name || alias.endsWith(`__${name}`));

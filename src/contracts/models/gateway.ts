@@ -18,6 +18,8 @@ export interface ModelToolDefinition {
   readonly name: string;
   readonly description?: string;
   readonly inputSchema: JsonObject;
+  /** Loaded during the run by tool search or a direct call; adapters may keep it out of the cached prefix. */
+  readonly onDemand?: true;
 }
 
 export interface ModelRequest {

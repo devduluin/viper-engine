@@ -47,6 +47,7 @@ export function assembleContext(input: ContextInput, capabilities: ModelCapabili
   const tools = Object.freeze(input.tools.map(tool => Object.freeze({
     name: tool.name, inputSchema: parseJsonObject(tool.inputSchema),
     ...(tool.description === undefined ? {} : { description: tool.description }),
+    ...(tool.onDemand === true ? { onDemand: true as const } : {}),
   })));
   const request: ModelRequest = Object.freeze({
     scope: input.scope, conversationId: input.conversationId, runId: input.runId,

@@ -9,6 +9,8 @@ import type { AssistantReplayCache } from './replay-cache.js';
 import { assistantKey } from './replay-cache.js';
 import { anchorHistory, cachedPrefix } from './prompt-cache.js';
 import type { PromptCacheSettings } from './prompt-cache.js';
+import { deferredTools } from './deferred-tools.js';
+import type { DeferredTools } from './deferred-tools.js';
 
 export type AnthropicEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
@@ -60,8 +62,8 @@ function assistantParam(message: AssistantMessage, cache: AssistantReplayCache, 
   return { role: 'assistant', content };
 }
 
-function toolResult(message: ToolResultMessage): BetaToolResultBlockParam {
-  const content = message.content.map(contentBlock);
+function toolResult(message: ToolResultMessage, deferred?: DeferredTools): BetaToolResultBlockParam {
+  const content = deferred?.references.get(message.toolCallId)?.slice() ?? message.content.map(contentBlock);
   return {
     type: 'tool_result', tool_use_id: message.toolCallId, is_error: message.outcome !== 'success',
     ...(content.length === 0 ? {} : { content }),
@@ -72,7 +74,7 @@ function toolResult(message: ToolResultMessage): BetaToolResultBlockParam {
  * Leading system messages become the top-level system prompt. All results of one assistant turn
  * go back in a single user message, which keeps parallel tool use working.
  */
-export function toMessages(request: ModelRequest, cache: AssistantReplayCache): { system: string[]; messages: BetaMessageParam[] } {
+export function toMessages(request: ModelRequest, cache: AssistantReplayCache, deferred?: DeferredTools): { system: string[]; messages: BetaMessageParam[] } {
   const messages = request.messages;
   const system: string[] = [];
   const out: BetaMessageParam[] = [];
@@ -84,7 +86,7 @@ export function toMessages(request: ModelRequest, cache: AssistantReplayCache): 
       out.push(assistantParam(message, cache, request, messages.slice(0, index)));
     } else if (message.role === 'tool') {
       const last = out.at(-1);
-      const result = toolResult(message);
+      const result = toolResult(message, deferred);
       if (last?.role === 'user' && Array.isArray(last.content) && last.content.every(block => block.type === 'tool_result')) {
         last.content.push(result);
       } else {
@@ -97,11 +99,12 @@ export function toMessages(request: ModelRequest, cache: AssistantReplayCache): 
   return { system, messages: out };
 }
 
-function tool(definition: ModelToolDefinition): BetaTool {
+function tool(definition: ModelToolDefinition, deferred: DeferredTools): BetaTool {
   if (definition.inputSchema['type'] !== 'object') throw new Error(`Tool ${definition.name} needs an object input schema`);
   return {
     name: definition.name, input_schema: { ...definition.inputSchema, type: 'object' },
     ...(definition.description === undefined ? {} : { description: definition.description }),
+    ...(deferred.names.has(definition.name) ? { defer_loading: true } : {}),
   };
 }
 
@@ -118,10 +121,11 @@ function fallbackFields(model: string, settings: AnthropicRequestSettings) {
 export function toAnthropicParams(
   request: ModelRequest, settings: AnthropicRequestSettings, cache: AssistantReplayCache,
 ): BetaMessageStreamParams {
-  const { system, messages } = toMessages(request, cache);
+  const deferred = deferredTools(request);
+  const { system, messages } = toMessages(request, cache, deferred);
   return {
     model: request.model, max_tokens: request.maxOutputTokens, messages: anchorHistory(messages, settings.promptCache),
-    ...cachedPrefix(system, request.tools.map(tool), settings.promptCache),
+    ...cachedPrefix(system, request.tools.map(definition => tool(definition, deferred)), settings.promptCache),
     thinking: { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } },
     output_config: {
       effort: settings.effort,

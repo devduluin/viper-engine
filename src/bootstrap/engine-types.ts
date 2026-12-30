@@ -37,6 +37,8 @@ export interface ViperEngineOptions {
   readonly subAgents?: Omit<import('../application/durable/agents.js').SubAgentOptions, 'database'>;
   readonly budgetProfiles?: import('../contracts/models/budget-profiles.js').BudgetProfiles;
   readonly defaultBudgetMode?: import('../contracts/models/budget-profiles.js').BudgetMode;
+  /** The user's own token limit per run, replacing the mode's; `undefined` = the mode's. The hard cap still applies. */
+  readonly runTokenLimit?: (scope: TrustedScope) => Promise<number | undefined>;
   readonly model: EngineModel;
   /** A host-owned task may use isolated text execution with a bound prompt and no tool ports. */
   readonly isolatedTask?: (scope: TrustedScope, checkpoint: RunCheckpoint) => Promise<readonly Message[] | undefined>;

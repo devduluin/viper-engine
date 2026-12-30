@@ -10,7 +10,8 @@ export function assistantKey(request: ModelRequest, message: Pick<AssistantMessa
   return createFingerprint({
     scope: { actorId: request.scope.actorId, appId: request.scope.appId, tenantId: request.scope.tenantId ?? null },
     conversationId: request.conversationId, runId: request.runId, model: request.model,
-    tools: request.tools, responseSchema: request.responseSchema ?? null, prefix,
+    // Tools loaded during the run do not change what an earlier turn was answered with.
+    tools: request.tools.filter(tool => tool.onDemand !== true), responseSchema: request.responseSchema ?? null, prefix,
     content: message.content, toolCalls: message.toolCalls ?? [],
   }, { domain: 'viper.model.anthropic.assistant_turn', version: '2' });
 }

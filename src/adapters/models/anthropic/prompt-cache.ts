@@ -14,7 +14,7 @@ export interface CachedPrefix {
 
 /**
  * Render order is tools -> system -> messages. Breakpoints (3 of the 4 allowed here; the 4th is the history anchor below):
- * - the last tool: tools alone stay cached when any system text changes (tools are the largest stable part);
+ * - the last tool that is not deferred (the provider refuses a marker on a deferred one): tools alone stay cached when any system text changes (tools are the largest stable part);
  * - the first system block: hosts put their static prompt first and per-run text (date, model, topics) in later blocks,
  *   which therefore carry no marker and never invalidate the stable prefix;
  * - the top-level automatic breakpoint caches the growing tail (history, tool results).
@@ -27,7 +27,7 @@ export function cachedPrefix(system: readonly string[], tools: readonly BetaTool
   };
   if (cache === undefined) return plain;
   const marker: BetaCacheControlEphemeral = { type: 'ephemeral', ttl: cache.ttl };
-  const last = tools.length - 1;
+  const last = tools.reduce((found, tool, index) => (tool.defer_loading === true ? found : index), -1);
   return {
     ...(tools.length === 0 ? {} : { tools: tools.map((tool, index) => (index === last ? { ...tool, cache_control: marker } : tool)) }),
     ...(system.length === 0 ? {} : { system: system.map((text, index): BetaTextBlockParam =>
