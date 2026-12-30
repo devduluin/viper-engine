@@ -8,6 +8,7 @@ import type { RunLoopDependencies, RunLoopInput } from './types.js';
 import { resolveContextBudget } from '../../contracts/context/budget.js';
 import { parseContextCheckpoint } from '../../contracts/context/parse-checkpoint.js';
 import { assertContextCheckpoint } from '../context/checkpoint.js';
+import { parseRecoveryState } from './recovery.js';
 
 function contextState(input: RunLoopInput) {
   const saved = input.resume?.contextCheckpoint;
@@ -20,18 +21,28 @@ function contextState(input: RunLoopInput) {
   return { contextCheckpoint: checkpoint };
 }
 
+function resumeDiscovery(input: RunLoopInput) {
+  const saved = input.resume?.toolDiscovery;
+  if (saved?.exchanges === undefined) return saved;
+  return { ...saved, exchanges: saved.exchanges.filter(e => input.history.messages.some(m => m.id === e.afterMessageId)) };
+}
+
 function discoveryFor(input: RunLoopInput) {
-  const legacy = input.resume !== undefined && input.resume.modelCalls > 0 && input.resume.toolDiscovery === undefined;
-  const resumeDiscovery = input.resume?.toolDiscovery;
-  let filteredDiscovery = resumeDiscovery;
-  if (resumeDiscovery?.exchanges) {
-    filteredDiscovery = {
-      ...resumeDiscovery,
-      exchanges: resumeDiscovery.exchanges.filter(e => input.history.messages.some(m => m.id === e.afterMessageId))
-    };
-  }
-  const discovery = new ToolDiscovery(input.tools, input.scope, input.runId, legacy ? { mode: 'off' } : input.toolDiscovery, filteredDiscovery);
-  return discovery;
+  const resume = input.resume;
+  const legacy = resume !== undefined && resume.modelCalls > 0 && resume.toolDiscovery === undefined;
+  const saved = resumeDiscovery(input);
+  const fresh = saved === undefined && (resume?.modelCalls ?? 0) === 0;
+  return new ToolDiscovery(input.tools, input.scope, input.runId, legacy ? { mode: 'off' } : input.toolDiscovery,
+    saved, fresh ? input.history.messages : undefined, fresh ? input.inheritedTools : undefined);
+}
+
+function initialLoopState(input: RunLoopInput) {
+  return {
+    history: [...input.history.messages], appended: [], reports: [...(input.resume?.reports ?? [])],
+    modelCalls: input.resume?.modelCalls ?? 0,
+    ...contextState(input),
+    ...(input.resume?.recovery === undefined ? {} : { recovery: parseRecoveryState(input.resume.recovery) }),
+  };
 }
 
 /** Server-owned working context; never reconstruct this object from client JSON. */
@@ -45,12 +56,10 @@ export function createLoopContext(input: RunLoopInput, deps: RunLoopDependencies
     ...(input.context === undefined ? {} : { context: resolveContextBudget(input.context) }) });
   const limits = resolveRunLimits(input.limits);
   const discovery = discoveryFor(input);
-  const context = contextState(input);
   return {
     input, deps, index: discovery.index, discovery,
     control: new RunControl(deps.clock, limits.maxDurationMs, input.deadlineAt, input.signal),
-    state: { history: [...input.history.messages], appended: [], reports: [...(input.resume?.reports ?? [])], modelCalls: input.resume?.modelCalls ?? 0,
-      ...context },
+    state: initialLoopState(input),
     budget: new RunBudget(limits, input.scope, input.runId, input.resume?.budget),
     emit: async event => { await deps.onEvent?.(Object.freeze(event)); },
   };

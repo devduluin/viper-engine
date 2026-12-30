@@ -1,15 +1,18 @@
 import type { Message } from '../../contracts/messages/message.js';
+import { parseJsonObject } from '../../contracts/messages/json.js';
 import type { ModelFailure } from '../../contracts/models/gateway.js';
 import { parseMessage } from '../../contracts/messages/parse-message.js';
-import type { LoopState, StepContext } from './types.js';
+import type { LoopState, ModelRecoveryState, RecoveryNoticeId, StepContext } from './types.js';
 import type { RunStopReason } from './types.js';
+import { BUDGET_CLOSING_NOTICE, STEP_CLOSING_NOTICE } from './outcome.js';
 
 const MAX_OUTPUT_RETRIES = 2;
 /** Waits before retrying a transient provider failure (network, rate limit, overloaded/5xx, timeout). */
 export const TRANSIENT_RETRY_DELAYS_MS: readonly number[] = Object.freeze([5_000, 15_000, 30_000, 60_000]);
 const TRANSIENT_CODES: readonly ModelFailure['code'][] = ['transport', 'rate_limited', 'timeout'];
 const DEADLINE_MARGIN_MS = 5_000;
-const MAX_INVALID_RETRIES = 1;
+// Two retries: 2026-12-05 12 of 57 failed runs ended as invalid_model_response after one retry.
+const MAX_INVALID_RETRIES = 2;
 const MAX_BOOST = 4;
 
 const OUTPUT_NOTICE = 'Your previous response was cut off because it exceeded the output token limit, so nothing of it was kept. '
@@ -17,6 +20,52 @@ const OUTPUT_NOTICE = 'Your previous response was cut off because it exceeded th
   + 'first part, then append or edit the next parts), keep tool arguments short, and summarize instead of quoting long text.';
 const INVALID_NOTICE = 'Your previous response could not be used (it was malformed or incomplete, possibly cut off). '
   + 'Answer again with smaller, complete tool calls or a plain answer.';
+
+const RECOVERY_KEYS = new Set(['outputRetries', 'invalidRetries', 'transientRetries', 'boost', 'notice']);
+/** The persisted ID selects the instruction; its text lives only in code, so a stored state cannot inject text. */
+const NOTICE_TEXT: Readonly<Record<RecoveryNoticeId, string>> = Object.freeze({
+  output_limit: OUTPUT_NOTICE,
+  invalid_response: INVALID_NOTICE,
+});
+/** Engine 15d225f5 persisted the full text; map it so runs stored by that build still resume with their notice. */
+const LEGACY_NOTICE_IDS: ReadonlyMap<string, RecoveryNoticeId> = new Map([
+  [OUTPUT_NOTICE, 'output_limit'], [INVALID_NOTICE, 'invalid_response'],
+]);
+
+function isNoticeId(value: string): value is RecoveryNoticeId {
+  return Object.hasOwn(NOTICE_TEXT, value);
+}
+
+/**
+ * Unknown notices (a reworded legacy text, an ID from a newer build) are dropped instead of failing the resume: the
+ * notice is advisory, the counters that bound the retries are kept. Non-string values are still corruption.
+ */
+function parseNotice(value: unknown): RecoveryNoticeId | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') throw new Error('Invalid recovery notice');
+  return isNoticeId(value) ? value : LEGACY_NOTICE_IDS.get(value);
+}
+
+function nonNegativeCount(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error('Invalid recovery count');
+  return value;
+}
+
+/** Validates persisted recovery state; rejects unknown keys or forged transient instructions. */
+export function parseRecoveryState(value: unknown): ModelRecoveryState {
+  const input = parseJsonObject(value);
+  if (Object.keys(input).some(key => !RECOVERY_KEYS.has(key))) throw new Error('Unexpected recovery state field');
+  const boost = nonNegativeCount(input['boost']);
+  if (boost < 1 || boost > MAX_BOOST) throw new Error('Invalid recovery boost');
+  const notice = parseNotice(input['notice']);
+  return Object.freeze({
+    outputRetries: nonNegativeCount(input['outputRetries']),
+    invalidRetries: nonNegativeCount(input['invalidRetries']),
+    transientRetries: nonNegativeCount(input['transientRetries']),
+    boost,
+    ...(notice === undefined ? {} : { notice }),
+  });
+}
 
 /**
  * A recoverable model failure becomes another model step instead of a failed run, like a coding agent continuing
@@ -27,11 +76,11 @@ export function recoverModelFailure(state: LoopState, failure: ModelFailure | 'i
   const recovery = state.recovery ?? { outputRetries: 0, invalidRetries: 0, transientRetries: 0, boost: 1 };
   if (failure === 'invalid') {
     if (recovery.invalidRetries >= MAX_INVALID_RETRIES) return false;
-    state.recovery = { ...recovery, invalidRetries: recovery.invalidRetries + 1, notice: INVALID_NOTICE };
+    state.recovery = { ...recovery, invalidRetries: recovery.invalidRetries + 1, notice: 'invalid_response' };
     return true;
   }
   if (failure.code !== 'output_limit' || recovery.outputRetries >= MAX_OUTPUT_RETRIES) return false;
-  state.recovery = { ...recovery, outputRetries: recovery.outputRetries + 1, boost: Math.min(MAX_BOOST, recovery.boost * 2), notice: OUTPUT_NOTICE };
+  state.recovery = { ...recovery, outputRetries: recovery.outputRetries + 1, boost: Math.min(MAX_BOOST, recovery.boost * 2), notice: 'output_limit' };
   return true;
 }
 
@@ -41,7 +90,7 @@ export function recoverModelFailure(state: LoopState, failure: ModelFailure | 'i
  * wait would not fit before the run deadline. The wait is cancellable (Stop) and each retry is a charged model call.
  */
 export function transientRetryWait(context: StepContext, failure: ModelFailure): number | undefined {
-  if (!TRANSIENT_CODES.includes(failure.code)) return undefined;
+  if (!failure.retryable || !TRANSIENT_CODES.includes(failure.code)) return undefined;
   const recovery = context.state.recovery ?? { outputRetries: 0, invalidRetries: 0, transientRetries: 0, boost: 1 };
   const delays = context.deps.retryDelaysMs ?? TRANSIENT_RETRY_DELAYS_MS;
   const wait = delays[recovery.transientRetries];
@@ -76,7 +125,8 @@ export function settleRecovery(state: LoopState): void {
 /** Transient system instruction for the next model request only. */
 export function recoveryInstructions(context: StepContext): readonly Message[] {
   const notice = context.state.recovery?.notice;
-  return notice === undefined ? [] : [parseMessage({ id: context.deps.ids.next('message'), role: 'system', content: [{ type: 'text', text: notice }] })];
+  if (notice === undefined) return [];
+  return [parseMessage({ id: context.deps.ids.next('message'), role: 'system', content: [{ type: 'text', text: NOTICE_TEXT[notice] }] })];
 }
 
 export function outputAllowance(context: StepContext): number {
@@ -120,5 +170,8 @@ export function limitNotice(context: StepContext, reason: RunStopReason): Messag
   const label = LIMIT_LABELS[reason];
   if (label === undefined || !answered(context.state.history)) return undefined;
   const text = noticeText(label, completedSteps(context));
-  return parseMessage({ id: context.deps.ids.next('message'), role: 'assistant', content: [{ type: 'text', text }] });
+  const closing = reason === 'token_limit' ? BUDGET_CLOSING_NOTICE
+    : reason === 'step_limit' && context.budget.limits.reserveFinalStep ? STEP_CLOSING_NOTICE : undefined;
+  return parseMessage({ id: context.deps.ids.next('message'), role: 'assistant', content: [
+    ...(closing === undefined ? [] : [{ type: 'json', data: { viperRunNotice: closing } }]), { type: 'text', text }] });
 }

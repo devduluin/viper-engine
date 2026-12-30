@@ -10,9 +10,11 @@ import type { StepContext } from '../../agent/runtime/model-step.js';
 import type { DurableDriverDependencies } from './types.js';
 import { decodeState, encodeState } from './state.js';
 import { createLoopContext } from '../../agent/runtime/context.js';
+import { countAskRequests } from '../../agent/runtime/ask-user.js';
 import type { DurableState } from './state.js';
 import type { LeaseGuard } from './lease-guard.js';
 import { resumeContext } from './context-state.js';
+import type { TaskTokenCommit } from '../../contracts/state/task-tokens.js';
 
 export class JournalError extends Error {
   constructor(readonly code: string) { super(code); }
@@ -25,16 +27,18 @@ export class DurableSession {
   constructor(readonly claim: RunClaim, readonly scope: TrustedScope, readonly deps: DurableDriverDependencies,
     public checkpoint: RunCheckpoint, readonly state: DurableState, readonly guard: LeaseGuard) {}
 
-  async commit(commands: readonly JournalCommand[] = []): Promise<void> {
+  async commit(commands: readonly JournalCommand[] = [], taskTokens?: TaskTokenCommit): Promise<void> {
     this.guard.assert();
     if (this.context !== undefined) {
       this.state.budget = this.context.budget.exportState();
       this.state.modelCalls = this.context.state.modelCalls;
       this.state.toolDiscovery = this.context.discovery.snapshot();
+      if (this.context.state.recovery === undefined) delete this.state.recovery;
+      else this.state.recovery = this.context.state.recovery;
     }
     const result = await this.deps.journal.commit(this.scope, this.claim.runId, { lease: this.claim.lease,
       at: this.deps.clock.now(), expectedRevision: this.checkpoint.execution?.revision ?? 0,
-      state: encodeState(this.state), commands });
+      state: encodeState(this.state), commands, ...(taskTokens === undefined ? {} : { taskTokens }) });
     if (!result.ok) throw new JournalError(result.error.code);
     this.checkpoint = result.value;
   }
@@ -80,13 +84,17 @@ export class DurableSession {
     delete this.state.stepId; delete this.state.modelCallId; delete this.state.contextCheckpoint; delete this.state.contextBudget;
     delete this.state.historyWindowFirst;
     delete this.state.toolDiscovery;
+    delete this.state.recovery;
+    delete this.state.taskClosing;
     Object.assign(this.state, state);
     if (this.context === undefined) return;
     const previous = this.context;
     previous.control.close();
     this.context = createLoopContext({ ...previous.input,
       history: { ...previous.input.history, messages: checkpoint.history },
-      resume: { modelCalls: state.modelCalls, budget: state.budget, reports: state.reports, ...resumeContext(state) },
+      resume: { modelCalls: state.modelCalls, budget: state.budget, reports: state.reports, ...resumeContext(state),
+        askQuestions: countAskRequests(checkpoint.history, checkpoint.runMessageIds),
+        ...(state.recovery === undefined ? {} : { recovery: state.recovery }) },
     }, previous.deps);
   }
 

@@ -69,6 +69,24 @@ export function isApprovalExpired(expiresAt: number, now: number): boolean {
 }
 
 /**
+ * `expiresAt` is the deadline to decide. An accepted approval may still wait for the other proposals of the same batch,
+ * which only end at that deadline, and then for the calls before it, which run one by one and can each take many minutes.
+ * It stays dispatchable for this long afterwards (still single use and exactly bound).
+ */
+export const ACCEPTED_GRACE_MS = 7_200_000;
+
+/** True when an accepted decision can no longer be dispatched. */
+export function isAcceptedExpired(expiresAt: number, now: number): boolean {
+  return isApprovalExpired(expiresAt + ACCEPTED_GRACE_MS, now);
+}
+
+/** Expiry of an open approval: pending ones end at the decision deadline, accepted ones after the grace. */
+export function isOpenApprovalExpired(status: ApprovalStatus, expiresAt: number, now: number): boolean {
+  if (status === 'accepted') return isAcceptedExpired(expiresAt, now);
+  return status === 'pending' && isApprovalExpired(expiresAt, now);
+}
+
+/**
  * Exact binding comparison: run, tool call, connection/server/tool name/definition version
  * and final-argument digest must all match. Model or tool text can never supply a match.
  */

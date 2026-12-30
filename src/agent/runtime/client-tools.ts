@@ -2,7 +2,8 @@ import { parseMessage } from '../../contracts/messages/parse-message.js';
 import type { AssistantMessage, Message, ToolCall } from '../../contracts/messages/message.js';
 import type { ModelToolDefinition } from '../../contracts/models/gateway.js';
 import { BudgetExceeded } from '../policies/limits.js';
-import type { ClientToolOutcome, StepContext } from './types.js';
+import type { ClientToolOutcome, RunStop, StepContext } from './types.js';
+import { runAuxiliaryBatch } from './auxiliary-batch.js';
 
 /** Model-facing names of client tools carry this prefix, so they never collide with MCP namespaces. */
 export const CLIENT_TOOL_PREFIX = 'client__';
@@ -31,13 +32,17 @@ export function isClientToolName(name: string): boolean {
  * are journaled together by `client_tools_completed`. Other calls in the same step are answered with an
  * error result (never dispatched), so the conversation stays valid and the model can call them again.
  */
-export async function runClientTools(context: StepContext, assistant: AssistantMessage, calls: readonly ToolCall[]): Promise<void> {
+export async function runClientTools(context: StepContext, assistant: AssistantMessage, calls: readonly ToolCall[]): Promise<RunStop | undefined> {
   const offered = new Set((await clientToolDefinitions(context)).map(definition => definition.name));
-  const results: Message[] = [];
-  for (const call of calls) results.push(toolResult(context, call, await outcomeFor(context, call, offered)));
-  const messages = [assistant, ...results];
-  for (const message of messages) { context.state.history.push(message); context.state.appended.push(message); }
-  await context.emit({ type: 'client_tools_completed', messages });
+  return runAuxiliaryBatch(
+    context, assistant, calls,
+    call => outcomeFor(context, call, offered).then(outcome => toolResult(context, call, outcome)),
+    message => message,
+    (call, reason) => toolResult(context, call, {
+      outcome: 'error',
+      message: reason === 'cancelled' ? 'Run cancelled before this call was executed.' : 'Runtime limit prevents further dispatch.',
+    }),
+  );
 }
 
 async function outcomeFor(context: StepContext, call: ToolCall, offered: ReadonlySet<string>): Promise<ClientToolOutcome> {

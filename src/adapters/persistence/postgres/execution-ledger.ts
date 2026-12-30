@@ -29,6 +29,11 @@ export function attempt(value: unknown): ToolCallAttempt {
   });
 }
 
+/** The failure_detail column (migration 0018) allows no `=` or `>`, which provider causes contain (`cause=max_tokens:9>8`). */
+function storedDetail(detail: string | undefined): string | null {
+  return detail?.replace(/[=>]/g, ':') ?? null;
+}
+
 /** Step and model-call audit rows, written under the run lock (and lease when given). */
 export class PostgresExecutionLedger implements ExecutionLedger {
   constructor(private readonly pool: SqlPool) {}
@@ -73,7 +78,7 @@ export class PostgresExecutionLedger implements ExecutionLedger {
           cache_read_tokens = $10, cache_write_tokens = $11, failure_detail = $12
         WHERE run_id = $1 AND id = $2 AND outcome = 'pending'`, [input.runId, input.modelCallId, input.outcome,
         input.failureCode ?? null, usage.source, usage.inputTokens, usage.outputTokens, usage.totalTokens, input.at,
-        usage.cacheReadTokens ?? null, usage.cacheWriteTokens ?? null, input.failureDetail ?? null]);
+        usage.cacheReadTokens ?? null, usage.cacheWriteTokens ?? null, storedDetail(input.failureDetail)]);
       return done.rowCount === 1 ? undefined : ALREADY('Model call');
     }, { modelCallId: input.modelCallId });
   }

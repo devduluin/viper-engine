@@ -6,6 +6,9 @@ import { isTerminalRunStatus, RUN_STATUSES } from '../../../contracts/state/run-
 import type { RunStatus } from '../../../contracts/state/run-state.js';
 import { asRow, MS_PARAM, ownerColumns } from './rows.js';
 import type { SqlQueryable } from './sql-client.js';
+import { admissionConflict, leaseConflict, lockAncestorsTopDown, lockRun, type LockedRun } from './run-lock.js';
+import type { LeaseToken } from '../../../contracts/state/leases.js';
+import { stateConflict, stateOk, type StateResult } from '../../../contracts/state/result.js';
 
 /** The two drivers differ only in placeholders and timestamp columns; the queries are shared. */
 export interface AgentDialect {
@@ -15,14 +18,26 @@ export interface AgentDialect {
   readonly time: (n: number) => string;
   /** Column name of a timestamp. */
   readonly column: (name: string) => string;
+  readonly lockParent: (db: SqlQueryable, scope: TrustedScope, runId: RunId) => Promise<StateResult<LockedRun>>;
 }
-export const POSTGRES_AGENTS: AgentDialect = { param: n => `$${n}`, time: MS_PARAM, column: name => name };
+export const POSTGRES_AGENTS: AgentDialect = { param: n => `$${n}`, time: MS_PARAM, column: name => name,
+  lockParent: async (db, scope, id) => {
+    await lockAncestorsTopDown(db, scope, id);
+    return lockRun(db, scope, id);
+  } };
 
 const TERMINAL = "('completed', 'partial', 'failed', 'cancelled')";
 const OWNER = (p: AgentDialect, first: number) => `actor_id = ${p.param(first)} AND app_id = ${p.param(first + 1)} AND tenant_key = ${p.param(first + 2)}`;
 
 export class SqlAgentRunStore implements AgentRunStore {
   constructor(private readonly db: SqlQueryable, private readonly d: AgentDialect = POSTGRES_AGENTS) {}
+
+  async lockParent(scope: TrustedScope, runId: RunId, lease: LeaseToken | undefined, at: number): Promise<StateResult<void>> {
+    const locked = await this.d.lockParent(this.db, scope, runId);
+    if (!locked.ok) return locked;
+    const conflict = leaseConflict(locked.value, lease, at) ?? admissionConflict(locked.value.record);
+    return conflict === undefined ? stateOk(undefined) : stateConflict(conflict);
+  }
 
   async lineage(scope: TrustedScope, runId: RunId): Promise<RunLineage | undefined> {
     const row = (await this.db.query(`SELECT id, conversation_id, coalesce(root_run_id, id) AS root, depth, status, agent_profile,
@@ -74,6 +89,13 @@ export class SqlAgentRunStore implements AgentRunStore {
 
   async children(scope: TrustedScope, parentRunId: RunId) {
     return this.select(scope, `parent_run_id = ${this.d.param(4)}`, [parentRunId]);
+  }
+
+  async awaitedChildren(scope: TrustedScope, parentRunId: RunId) {
+    const parent = this.d.param(4);
+    return this.select(scope, `parent_run_id = ${parent} AND EXISTS (
+      SELECT 1 FROM viper_engine.run_links WHERE from_run_id = ${parent} AND to_run_id = runs.id AND kind = 'awaits'
+    )`, [parentRunId]);
   }
 
   async awaitChildren(scope: TrustedScope, parentRunId: RunId, links: readonly { linkId: string; childRunId: RunId }[], at: number) {

@@ -5,6 +5,7 @@ import { dispatchCall, outcomeStatus } from './dispatch.js';
 import type { CallPlan, PlanDependencies } from './plan-call.js';
 import { planCall } from './plan-call.js';
 import { outcomeMessage, rejectionMessage } from './result-message.js';
+import { recoveryEvidence } from './recovery-evidence.js';
 import type { ExecutionStopReason } from '../policies/limits.js';
 
 export interface ExecutionContext extends DispatchContext, PlanDependencies {
@@ -49,15 +50,21 @@ async function settlePlan(plan: CallPlan, stopped: ExecutionStopReason | undefin
   const dispatched = await dispatchCall(plan, context);
   const { outcome } = dispatched;
   if (!dispatched.dispatched) return undispatched(call, dispatched, context);
-  const status = outcomeStatus(outcome);
-  const tool = plan.tool.definition.ref;
   return {
     message: outcomeMessage(context.nextMessageId(), call, outcome, plan.tool.untrustedOutput),
-    report: report(call, status, { tool, dispatchState: 'sent_or_unknown',
-      ...(outcome.status === 'success' ? {} : { failureCode: outcome.error.code }),
-    }),
+    report: dispatchedReport(plan, outcome),
     ...(dispatched.stopped === undefined ? {} : { stopped: dispatched.stopped }),
   };
+}
+
+function dispatchedReport(plan: Extract<CallPlan, { kind: 'execute' }>, outcome: DispatchResult['outcome']): ToolCallReport {
+  const { definition } = plan.tool;
+  const recovery = recoveryEvidence(outcome);
+  return report(plan.call, outcomeStatus(outcome), { tool: definition.ref, dispatchState: 'sent_or_unknown',
+    ...(outcome.status === 'success' ? {} : { failureCode: outcome.error.code }),
+    ...(definition.annotations?.readOnlyHint === true ? { readOnly: true as const } : {}),
+    ...(recovery === undefined ? {} : { recovery }),
+  });
 }
 
 function undispatched(call: ToolCall, result: DispatchResult, context: ExecutionContext): Settled {
@@ -72,20 +79,38 @@ function undispatched(call: ToolCall, result: DispatchResult, context: Execution
   };
 }
 
+async function cancelHeldPlans(plans: readonly CallPlan[], answered: ReadonlySet<number>, messages: ToolResultMessage[],
+  reports: ToolCallReport[], stopped: ExecutionStopReason, context: ExecutionContext): Promise<ExecutionResult> {
+  for (let i = 0; i < plans.length; i++) {
+    if (answered.has(i)) continue;
+    const settled = await settlePlan(plans[i]!, stopped, context);
+    reports[i] = settled.report;
+    if (settled.message !== undefined) messages.push(settled.message);
+    await context.emit({ type: 'tool_call_reported', report: settled.report,
+      ...(settled.message === undefined ? {} : { message: settled.message }) });
+  }
+  return Object.freeze({ messages, reports, awaitingApproval: false, cancelled: stopped === 'cancelled', stopped });
+}
+
 /** Approval needed anywhere in the batch: nothing dispatches; only rejections are answered now. */
 async function holdForApproval(plans: readonly CallPlan[], context: ExecutionContext): Promise<ExecutionResult> {
   const messages: ToolResultMessage[] = [];
   const reports: ToolCallReport[] = [];
-  for (const plan of plans) {
+  const answered = new Set<number>();
+  for (let i = 0; i < plans.length; i++) {
+    const interrupted = context.control.check();
+    if (interrupted !== undefined) return cancelHeldPlans(plans, answered, messages, reports, interrupted, context);
+    const plan = plans[i]!;
     const settled: Settled = plan.kind === 'rejected'
       ? await settlePlan(plan, undefined, context)
       : { report: report(plan.call, plan.kind === 'approval' ? 'awaiting_approval' : 'deferred', { tool: plan.tool.definition.ref }) };
-    if (settled.message !== undefined) messages.push(settled.message);
+    if (settled.message !== undefined) { messages.push(settled.message); answered.add(i); }
     reports.push(settled.report);
     await context.emit({ type: 'tool_call_reported', report: settled.report,
       ...(settled.message === undefined ? {} : { message: settled.message }) });
   }
-  if (context.control.check() !== undefined) return settleBatch(plans, context);
+  const interrupted = context.control.check();
+  if (interrupted !== undefined) return cancelHeldPlans(plans, answered, messages, reports, interrupted, context);
   return Object.freeze({ messages, reports, awaitingApproval: true, cancelled: false });
 }
 

@@ -51,8 +51,8 @@ test('public engine host refuses an empty SQLite file, then runs HTTP and worker
   const pool = await openSqliteDatabase({ engine });
   try {
     await assert.rejects(startEngineHost(pool, options), { name: 'SchemaNotReadyError' });
-    assert.deepEqual(await migrateDatabase(pool), { current: 6, applied: [1, 2, 3, 4, 5, 6] });
-    assert.deepEqual(await migrateDatabase(pool), { current: 6, applied: [] });
+    assert.deepEqual(await migrateDatabase(pool), { current: 7, applied: [1, 2, 3, 4, 5, 6, 7] });
+    assert.deepEqual(await migrateDatabase(pool), { current: 7, applied: [] });
     const host = await startEngineHost(pool, options);
     let conversation = '';
     try {

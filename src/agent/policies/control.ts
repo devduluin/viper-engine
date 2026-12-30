@@ -28,8 +28,11 @@ export class RunControl {
   get signal(): AbortSignal { return this.controller.signal; }
 
   check(): 'cancelled' | 'deadline_exceeded' | undefined {
-    if (this.caller?.aborted === true) return 'cancelled';
-    if (this.clock.now() >= this.deadlineAt) this.controller.abort(new RunInterrupted('deadline_exceeded'));
+    // First stop reason wins: a caller abort arriving after the deadline must not rewrite it.
+    if (!this.controller.signal.aborted) {
+      if (this.caller?.aborted === true) return 'cancelled';
+      if (this.clock.now() >= this.deadlineAt) this.controller.abort(new RunInterrupted('deadline_exceeded'));
+    }
     const reason: unknown = this.signal.reason;
     return reason instanceof RunInterrupted ? reason.reason : undefined;
   }

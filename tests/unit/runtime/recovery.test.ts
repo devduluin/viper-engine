@@ -36,6 +36,16 @@ test('an unusable response is retried once and a valid one continues the run; re
     'the transient instruction is gone once a response was usable');
 });
 
+test('two unusable responses in a row are still recovered; the third ends the run as invalid', async () => {
+  // 2026-12-05: 12 of 57 failed runs were invalid_model_response after a single retry.
+  const recovered = await run(harness([callsOf(['c1', 'lookup']), callsOf(['c1', 'lookup']), callsOf(['c1', 'lookup']), finalText('ok')],
+    new StubMcp(() => success({ ok: true }))));
+  assert.deepEqual([recovered.status, recovered.reason], ['completed', 'final_answer']);
+  const exhausted = await run(harness([callsOf(['c1', 'lookup']), callsOf(['c1', 'lookup']), callsOf(['c1', 'lookup']), callsOf(['c1', 'lookup'])],
+    new StubMcp(() => success({ ok: true }))));
+  assert.deepEqual([exhausted.status, exhausted.reason], ['failed', 'invalid_model_response']);
+});
+
 test('reaching a limit ends with an explanation and a way to continue instead of a bare failure', async () => {
   const mcp = new StubMcp(() => success({ ok: true }));
   const result = await run(harness([callsOf(['a', 'lookup']), callsOf(['b', 'lookup']), finalText('never')], mcp, { input: { maxModelCalls: 2 } }));
@@ -56,6 +66,15 @@ test('expired model credentials stop without retry and retain a safe failure cod
   assert.deepEqual(event, { type: 'run_stopped', status: 'failed', reason: 'model_failure', modelFailureCode: 'authentication_required' });
 });
 
+test('non-retryable transport/rate-limit/timeout failures stop immediately without retry', async () => {
+  for (const code of ['transport', 'rate_limited', 'timeout'] as const) {
+    const failed: ModelResult = { ok: false, error: { code, message: `${code} non-retryable`, retryable: false }, usage: USAGE };
+    const h = harness([failed, finalText('must not retry')], new StubMcp(() => assert.fail('no dispatch')), { deps: { retryDelaysMs: [1, 1] } });
+    const result = await run(h);
+    assert.deepEqual([result.status, result.reason, result.modelCalls], ['failed', 'model_failure', 1]);
+  }
+});
+
 test('a transient provider failure (network, overload) waits and retries, then the run continues', async () => {
   const mcp = new StubMcp(() => success({}));
   const h = harness([unreachable, unreachable, finalText('Back online')], mcp, { deps: { retryDelaysMs: [1, 1, 1] } });
@@ -70,6 +89,24 @@ test('a provider that stays unreachable ends with a pause notice and a way to co
   assert.deepEqual([result.status, result.reason], ['failed', 'model_failure']);
   const last = result.messages.at(-1);
   assert.equal(last?.role, 'assistant'); assert.match(text(last!), /tidak dapat dihubungi/); assert.match(text(last!), /lanjut/);
+});
+
+test('transient retries charge each attempt against token limits instead of hiding usage', async () => {
+  const chargedFailure: ModelResult = {
+    ok: false,
+    error: { code: 'transport', message: 'provider drop', retryable: true },
+    usage: { source: 'provider', inputTokens: 3000, outputTokens: 25, totalTokens: 3025 },
+  };
+  const mcp = new StubMcp(() => assert.fail('no dispatch'));
+  const h = harness(
+    [chargedFailure, chargedFailure, chargedFailure, chargedFailure, chargedFailure, chargedFailure, chargedFailure],
+    mcp,
+    { input: { limits: { maxTotalTokens: 20_000 }, maxOutputTokens: 512 }, deps: { retryDelaysMs: [1, 1, 1, 1, 1, 1] } },
+  );
+  const result = await run(h);
+  assert.equal(result.reason, 'token_limit');
+  assert.equal(h.model.requests.length, result.modelCalls);
+  assert.ok(result.modelCalls <= 6, `must stop within 20_000 tokens, ran ${result.modelCalls} calls`);
 });
 
 test('a transient wait never runs past the run deadline and Stop cancels it', async () => {

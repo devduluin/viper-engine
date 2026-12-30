@@ -1,3 +1,5 @@
+import type { PriorRunIdentity } from '../contracts/state/checkpoints.js';
+import type { DurableDriverDependencies } from '../application/durable/types.js';
 import type { ClientToolRecord } from '../application/streaming/client-tools.js';
 export type { ClientToolRecord } from '../application/streaming/client-tools.js';
 import type { Clock, IdGenerator } from '../contracts/identity/ports.js';
@@ -36,8 +38,10 @@ export interface ViperEngineOptions {
   /** Sub-agents (PLAN-SUBAGENTS): host-defined profiles and limits; absent = off. */
   readonly subAgents?: Omit<import('../application/durable/agents.js').SubAgentOptions, 'database'>;
   readonly budgetProfiles?: import('../contracts/models/budget-profiles.js').BudgetProfiles;
+  /** Share the root run's token limit with descendants, reserving room to close the task. */
+  readonly sharedTaskTokenBudget?: boolean;
   readonly defaultBudgetMode?: import('../contracts/models/budget-profiles.js').BudgetMode;
-  /** The user's own token limit per run, replacing the mode's; `undefined` = the mode's. The hard cap still applies. */
+  /** The user's own token limit per run, replacing the mode's and the request's; `undefined` = no own limit. The hard cap still applies. */
   readonly runTokenLimit?: (scope: TrustedScope) => Promise<number | undefined>;
   readonly model: EngineModel;
   /** A host-owned task may use isolated text execution with a bound prompt and no tool ports. */
@@ -55,6 +59,10 @@ export interface ViperEngineOptions {
   readonly context?: Partial<ContextBudget>;
   /** Per-model context budget, applied to each run for the model it is pinned to (see DurableDriverDependencies). */
   readonly contextForModel?: (model: { readonly provider?: string; readonly model: string }) => Partial<ContextBudget> | undefined;
+  /** Let a new run reuse the previous run's exact context view (provider prompt cache still warm); absent = every run starts fresh. */
+  readonly inheritContext?: (prior: PriorRunIdentity, now: number) => boolean;
+  /** Go on after a call that was cut off by a crash or lost lease (see DurableDriverDependencies); absent = the run stops. */
+  readonly continueAfterUnknown?: NonNullable<DurableDriverDependencies['continueAfterUnknown']>;
   readonly contextEvidence?: ContextEvidenceProvider;
   /** Tools the user's client runs (e.g. read_page in the embed panel), offered only to runs that ask for them. */
   readonly clientTools?: ClientToolsConfig;

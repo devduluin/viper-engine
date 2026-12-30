@@ -12,20 +12,29 @@ import { asRow, integer, ownerColumns } from '../postgres/rows.js';
 import { withTransaction } from '../postgres/sql-client.js';
 import type { SqlPool } from '../postgres/sql-client.js';
 import { SqliteCheckpointReader } from './checkpoint-reader.js';
+import { messageCacheFor } from './message-cache.js';
 import { applyCommand } from './journal-commands.js';
 import { lockRun } from './run-store.js';
+import { taskTokenConflict, taskTokenUsage } from '../postgres/task-tokens.js';
 
 class JournalConflict extends Error {
   constructor(readonly conflict: StateConflict) { super(conflict.code); }
 }
 
 export class SqliteRunJournal implements RunJournal {
-  constructor(private readonly pool: SqlPool, private readonly clock: () => number = Date.now, private readonly historyLimit?: number) {}
+  constructor(private readonly pool: SqlPool, private readonly clock: () => number = Date.now,
+    private readonly historyLimit?: number, private readonly sharedTokens = false) {}
+
+  taskTokens(scope: TrustedScope, runId: RunId) {
+    return this.sharedTokens ? taskTokenUsage(this.pool, scope, runId, 'sqlite') : Promise.resolve(undefined);
+  }
 
   async commit(scope: TrustedScope, runId: RunId, input: Parameters<RunJournal['commit']>[2]): Promise<StateResult<RunCheckpoint>> {
-    const state = JSON.stringify(parseJsonObject(input.state));
+    const state = parseJsonObject(input.state);
+    const cache = messageCacheFor(this.pool);
+    const decoded: Parameters<typeof cache.add>[] = [];
     try {
-      return await withTransaction(this.pool, async tx => {
+      const committed = await withTransaction(this.pool, async tx => {
         const locked = await lockRun(tx, scope, runId, this.clock);
         if (!locked.ok) return stateConflict<RunCheckpoint>(locked.error);
         const run = locked.value.record;
@@ -37,6 +46,8 @@ export class SqliteRunJournal implements RunJournal {
         if (revision !== input.expectedRevision) throw new JournalConflict({
           code: 'revision_conflict', message: 'Execution checkpoint changed', currentRevision: revision,
         });
+        const blocked = await taskTokenConflict(tx, scope, runId, state, input.taskTokens, 'sqlite');
+        if (blocked !== undefined) throw new JournalConflict(blocked);
         const pool = transactionPool(tx);
         const context = { pool, scope, runId, conversationId: run.conversationId, lease: input.lease, at: input.at, clock: this.clock };
         for (const command of input.commands) {
@@ -45,11 +56,15 @@ export class SqliteRunJournal implements RunJournal {
         }
         await tx.query(`INSERT INTO viper_engine.runtime_checkpoints (run_id, actor_id, app_id, tenant_key, revision, state)
           VALUES (?, ?, ?, ?, 1, ?) ON CONFLICT (run_id) DO UPDATE SET
-          revision = runtime_checkpoints.revision + 1, state = excluded.state`, [runId, ...ownerColumns(scope), state]);
-        const checkpoint = await new SqliteCheckpointReader(pool, this.clock, this.historyLimit).load(scope, runId);
+          revision = runtime_checkpoints.revision + 1, state = excluded.state`, [runId, ...ownerColumns(scope), JSON.stringify(state)]);
+        const checkpoint = await new SqliteCheckpointReader(pool, this.clock, this.historyLimit,
+          { cache, add: (...entry) => { decoded.push(entry); } }).load(scope, runId);
         if (!checkpoint.ok) throw new JournalConflict(checkpoint.error);
         return checkpoint;
       });
+      // Only now are the messages appended above permanent; a rolled-back one must never be served from memory.
+      for (const entry of decoded) cache.add(...entry);
+      return committed;
     } catch (error) {
       if (error instanceof JournalConflict) return stateConflict(error.conflict);
       throw error;

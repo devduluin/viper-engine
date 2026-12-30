@@ -3,6 +3,7 @@ import test from 'node:test';
 import { parseId } from '../../../src/contracts/identity/ids.js';
 import type { Message } from '../../../src/contracts/messages/message.js';
 import { parseMessage } from '../../../src/contracts/messages/parse-message.js';
+import { OpenAIModelGateway } from '../../../src/adapters/models/openai/gateway.js';
 import type { ModelRequest, ModelStreamEvent } from '../../../src/contracts/models/gateway.js';
 import { parseOpenAIModelConfig } from '../../../src/bootstrap/openai-model.js';
 import { testScope } from '../../support/agent/setup.js';
@@ -59,6 +60,17 @@ test('streamed tool call fragments assemble into a tool_calls decision with usag
   assert.deepEqual(result.usage, { source: 'provider', inputTokens: 40, outputTokens: 9, totalTokens: 49 });
   assert.deepEqual(events.map(event => event.type), ['text_delta', 'tool_call_delta', 'tool_call_delta', 'usage']);
   assert.deepEqual(events.filter(event => event.type === 'tool_call_delta').map(event => event.type === 'tool_call_delta' && event.toolCallId), ['call_9', 'call_9']);
+});
+
+test('continuation tool call chunks with empty id keep the initial call id', async () => {
+  const fake = new FakeOpenAI([{
+    toolCalls: [{ id: 'call_dash_1', name: 'inv__lookup', argumentFragments: ['{"id":', '"item-1"}'], emptyContinuationIds: true }],
+  }]);
+  const events: ModelStreamEvent[] = [];
+  const result = await fake.gateway().generate(request([user]), { onEvent: async event => { events.push(event); } });
+  assert.ok(result.ok && result.decision.kind === 'tool_calls');
+  assert.deepEqual(result.decision.calls, [{ id: 'call_dash_1', name: 'inv__lookup', arguments: { id: 'item-1' } }]);
+  assert.deepEqual(events.filter(event => event.type === 'tool_call_delta').map(event => event.type === 'tool_call_delta' && event.toolCallId), ['call_dash_1', 'call_dash_1']);
 });
 
 test('length, content filter, refusal, bad arguments and empty output are failures', async () => {
@@ -121,4 +133,31 @@ test('usage: automatic prefix-cache reads are reported separately; writes are no
   assert.deepEqual(cached.usage, { source: 'provider', inputTokens: 1200, outputTokens: 5, totalTokens: 1205, cacheReadTokens: 1024 });
   const plain = await fake.gateway().generate(request([user]));
   assert.ok(plain.ok && !('cacheReadTokens' in plain.usage) && !('cacheWriteTokens' in plain.usage));
+});
+
+test('reasoning_content chunks emit reasoning_delta keepalives without altering text decision', async () => {
+  const events: ModelStreamEvent[] = [];
+  const gateway = new OpenAIModelGateway({
+    api: {
+      stream() {
+        const chunks = [
+          { id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'deepseek-v4-pro', choices: [{ index: 0, delta: { role: 'assistant', content: '', reasoning_content: 'Thinking...' }, finish_reason: null }] },
+          { id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'deepseek-v4-pro', choices: [{ index: 0, delta: { content: 'OK' }, finish_reason: 'stop' }] },
+        ];
+        return {
+          async *[Symbol.asyncIterator]() { for (const c of chunks) yield c as never; },
+          async finalChatCompletion() {
+            return { id: 'c1', object: 'chat.completion', created: 1, model: 'deepseek-v4-pro', choices: [{ index: 0, finish_reason: 'stop', logprobs: null, message: { role: 'assistant', content: 'OK', refusal: null } }] } as never;
+          },
+          abort() {},
+        };
+      },
+    },
+    clock: { now: () => 1_700_000_000_000 },
+    settings: {},
+  });
+  const result = await gateway.generate(request([user]), { onEvent: async (e: ModelStreamEvent) => { events.push(e); } });
+  assert.ok(result.ok && result.decision.kind === 'final');
+  assert.deepEqual(result.decision.content, [{ type: 'text', text: 'OK' }]);
+  assert.deepEqual(events.map(e => e.type), ['reasoning_delta', 'text_delta', 'usage']);
 });

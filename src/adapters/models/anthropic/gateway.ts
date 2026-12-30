@@ -12,12 +12,15 @@ import type { ModelUsage } from '../../../contracts/models/usage.js';
 import { assertModelCallOptions, assertModelRequest } from '../../../contracts/models/request-validation.js';
 import { modelFailureFrom } from './errors.js';
 import { interpretMessage, usageFrom } from './from-response.js';
+import { PromptCacheKeepAlive, type CacheKeepAliveOptions } from './cache-keepalive.js';
 import { AssistantReplayCache, assistantKey } from './replay-cache.js';
 import type { AnthropicRequestSettings } from './to-request.js';
 import { toAnthropicParams } from './to-request.js';
 import type { AnthropicEffort } from './to-request.js';
 import { withDeadline } from '../../../shared/async/deadline.js';
 import { assertTimerDuration } from '../../../shared/async/delay.js';
+import { planNativeSearch, type AnthropicToolSearchOptions } from './tool-search.js';
+import { saveSearchReplay } from './tool-search-replay.js';
 
 /** The slice of `client.beta.messages` this adapter uses; tests supply a recorded transport. */
 export interface AnthropicStream extends AsyncIterable<BetaRawMessageStreamEvent> {
@@ -36,9 +39,12 @@ export interface AnthropicGatewayOptions {
   /** Per-run effort (the user's choice for this run); undefined = settings.effort. */
   readonly resolveEffort?: (request: ModelRequest) => Promise<AnthropicEffort | undefined>;
   readonly replayCache?: AssistantReplayCache;
+  readonly toolSearch?: AnthropicToolSearchOptions;
   readonly requestTimeoutMs?: number;
   /** Prompt-cache diagnostics per call (which history turns carry replayed thinking, and what the provider cached). */
   readonly onDiagnostics?: (event: AnthropicCallDiagnostics) => void;
+  /** Holds the 5-minute prompt cache while a run waits for its tools; ignored without a 5m cache. */
+  readonly cacheKeepAlive?: CacheKeepAliveOptions;
 }
 
 export interface AnthropicCallDiagnostics {
@@ -70,6 +76,9 @@ export const ANTHROPIC_CAPABILITIES: ModelCapabilities = Object.freeze({
   contentTypes: Object.freeze(['text', 'image', 'json'] as const),
 });
 
+/** A ping is one short request; it must never outlive the wait it serves. */
+const PING_TIMEOUT_MS = 30_000;
+
 const UNAVAILABLE = Object.freeze({ source: 'unavailable', inputTokens: null, outputTokens: null, totalTokens: null } as const);
 
 type Relay = (event: ModelStreamEvent) => void | Promise<void>;
@@ -82,6 +91,9 @@ async function relay(event: BetaRawMessageStreamEvent, id: ModelCallId, tools: M
   }
   if (event.type !== 'content_block_delta') return;
   if (event.delta.type === 'text_delta') await onEvent({ type: 'text_delta', modelCallId: id, text: event.delta.text });
+  if (event.delta.type === 'thinking_delta' || event.delta.type === 'signature_delta') {
+    await onEvent({ type: 'reasoning_delta', modelCallId: id });
+  }
   const toolCallId = tools.get(event.index);
   if (event.delta.type === 'input_json_delta' && toolCallId !== undefined) {
     await onEvent({ type: 'tool_call_delta', modelCallId: id, toolCallId: parseId('tool_call', toolCallId), argumentsDelta: event.delta.partial_json });
@@ -102,31 +114,60 @@ export class AnthropicModelGateway implements ModelGateway {
   readonly capabilities = ANTHROPIC_CAPABILITIES;
   private readonly cache: AssistantReplayCache;
   private readonly timeoutMs: number;
+  private readonly keepAlive: PromptCacheKeepAlive | undefined;
 
   constructor(private readonly options: AnthropicGatewayOptions) {
     this.cache = options.replayCache ?? new AssistantReplayCache();
     this.timeoutMs = options.requestTimeoutMs ?? 600_000;
     assertTimerDuration('model request timeout', this.timeoutMs);
     if (this.timeoutMs === 0) throw new RangeError('Model request timeout must be positive');
+    this.keepAlive = options.cacheKeepAlive === undefined || options.settings.promptCache?.ttl !== '5m' ? undefined
+      : new PromptCacheKeepAlive(options.cacheKeepAlive, (params, signal) => this.ping(params, signal));
   }
 
   async generate(request: ModelRequest, options: ModelCallOptions = {}): Promise<ModelResult> {
     assertModelCallOptions(this.capabilities, options);
     const now = this.options.clock.now();
     assertModelRequest(request, this.capabilities, now);
+    this.keepAlive?.disarm(request.runId);
     const effort = await this.options.resolveEffort?.(request).catch(() => undefined);
     const settings = effort === undefined ? this.options.settings : { ...this.options.settings, effort };
-    const params = toAnthropicParams(request, settings, this.cache);
     try {
-      const { message, usage } = await this.call(params, request, options, now);
+      const native = await this.planSearch(request, options.signal);
+      options.signal?.throwIfAborted();
+      const startedAt = this.options.clock.now();
+      const params = toAnthropicParams(request, settings, this.cache, native);
+      const { message, usage } = await this.call(params, request, options, startedAt);
       this.report(params, request, usage);
       const result = interpretMessage(message);
       if (!result.ok) return { ok: false, error: result.error, usage };
-      this.cache.remember(assistantKey(request, decisionShape(result.decision)), message.content);
+      const assistant = decisionShape(result.decision);
+      this.cache.remember(assistantKey(request, assistant), message.content);
+      if (native !== undefined) await this.saveSearch(request, assistant, message.content);
+      if (result.decision.kind === 'tool_calls') this.keepAlive?.arm(request.runId, params, usage, this.options.clock.now() - startedAt);
       return { ok: true, decision: result.decision, usage };
     } catch (error) {
       return { ok: false, error: modelFailureFrom(error, options.signal), usage: UNAVAILABLE };
     }
+  }
+
+  private async ping(params: BetaMessageStreamParams, signal: AbortSignal): Promise<ModelUsage> {
+    const stream = this.options.api.stream(params, { signal, timeout: PING_TIMEOUT_MS });
+    try { return usageFrom((await stream.finalMessage()).usage); } finally { stream.abort(); }
+  }
+
+  private async planSearch(request: ModelRequest, signal?: AbortSignal) {
+    const search = this.options.toolSearch;
+    if (search === undefined) return undefined;
+    return withDeadline(() => planNativeSearch(request, search), { operationName: 'Anthropic tool search replay load',
+      timeoutMs: 750, ...(signal === undefined ? {} : { signal }) }).catch(() => undefined);
+  }
+
+  private async saveSearch(request: ModelRequest, assistant: ReturnType<typeof decisionShape>, blocks: BetaMessage['content']) {
+    const replay = this.options.toolSearch?.replay;
+    if (replay === undefined) return;
+    await withDeadline(() => saveSearchReplay(replay, request, assistant, blocks),
+      { operationName: 'Anthropic tool search replay save', timeoutMs: 750 }).catch(() => undefined);
   }
 
   private report(params: BetaMessageStreamParams, request: ModelRequest, usage: ModelUsage) {

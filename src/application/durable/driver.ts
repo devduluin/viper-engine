@@ -10,9 +10,11 @@ import { recover } from './recovery.js';
 import { continueRun, stop } from './continue.js';
 import type { DriverResult, DurableDriverDependencies } from './types.js';
 import type { RunClaim } from '../../contracts/state/leases.js';
+import type { PriorRunIdentity } from '../../contracts/state/checkpoints.js';
 import { isTerminalRunStatus } from '../../contracts/state/run-state.js';
 import { deliveryPlan } from './plan.js';
-import { contextPlan, resumeContext } from './context-state.js';
+import { contextPlan, inheritContext, resumeContext } from './context-state.js';
+import { countAskRequests } from '../../agent/runtime/ask-user.js';
 import { parseApprovalTtl } from '../runs/approval-ttl.js';
 import { takeSteering } from './steering.js';
 import { subAgentWiring } from './agents.js';
@@ -78,18 +80,19 @@ export class DurableRunDriver {
 
   private async prepare(claim: RunClaim, guard: LeaseGuard): Promise<DurableSession> {
     const scope = scopeFromAuthenticatedIdentity(claim.owner);
-    const loaded = await this.deps.checkpoints.load(scope, claim.runId);
+    const loaded = await this.deps.checkpoints.load(scope, claim.runId, inheritOptions(this.deps));
     if (!loaded.ok) throw new JournalError(loaded.error.code);
     const delivery = await deliveryPlan(this.deps, scope, loaded.value, guard);
     const isolated = 'isolatedText' in delivery && delivery.isolatedText === true;
     const wiring = await subAgentWiring(isolated ? undefined : this.deps.subAgents, { scope, runId: claim.runId, ids: this.deps.ids,
-      now: () => this.deps.clock.now(), cancelled: guard.cancelled }, delivery);
+      now: () => this.deps.clock.now(), cancelled: guard.cancelled, lease: claim.lease }, delivery);
     const plan = wiring.plan;
     if (loaded.value.execution === undefined && loaded.value.toolCalls.length > 0) throw new Error('Execution requires a managed checkpoint');
     const state = deliveryState(loaded.value, plan, this.deps.clock.now());
     const runDeps = await this.bindRunModel(state, loaded.value.execution !== undefined, guard.cancelled, claim.runId);
     const context = contextPlan(state, withModelContext(plan, this.deps, state, loaded.value.execution === undefined),
       loaded.value, guard.cancelled);
+    inheritContext(state, loaded.value, { ...context, scope, conversationId: claim.conversationId, runId: claim.runId }, { cancelled: guard.cancelled, isolated });
     const session = new DurableSession(claim, scope, runDeps, loaded.value, state, guard);
     await guard.refresh();
     await session.commit(loaded.value.run.status === 'queued' ? [{ kind: 'run_transition', input: {
@@ -97,9 +100,12 @@ export class DurableRunDriver {
     session.context = createLoopContext({ ...plan, ...context, scope, runId: claim.runId, conversationId: claim.conversationId,
       model: state.model, maxModelCalls: state.maxModelCalls, maxOutputTokens: state.maxOutputTokens, limits: state.limits, deadlineAt: state.deadlineAt,
       history: { scope, conversationId: claim.conversationId, messages: session.checkpoint.history },
-      signal: guard.controller.signal, resume: { budget: state.budget, modelCalls: state.modelCalls, reports: state.reports, ...resumeContext(state) },
+      ...optionalInheritedTools(loaded.value.inheritedTools),
+      signal: guard.controller.signal, resume: { ...resumeInput(state),
+        askQuestions: countAskRequests(session.checkpoint.history, session.checkpoint.runMessageIds) },
     }, { ...loopDependencies(runDeps, isolated), policy: { decide: (tool, call) => policy(session, tool, call),
       rejection: (tool, call) => policyRejection(session, tool, call) },
+      ...sharedTokenAccounting(runDeps, scope, claim.runId, isolated),
       beforeToolInvoke: (tool, call) => { guard.assert(); return this.deps.beforeToolInvoke?.(tool, call); },
       ...(this.deps.steeringInputs === undefined ? {} : { steering: { take: () => takeSteering(session) } }),
       ...(wiring.agents === undefined ? {} : { agents: wiring.agents }),
@@ -121,6 +127,20 @@ export class DurableRunDriver {
   }
 }
 
+function inheritOptions(deps: DurableDriverDependencies) {
+  const accept = deps.inheritContext;
+  return accept === undefined ? {} : { inherit: (prior: PriorRunIdentity) => accept(prior, deps.clock.now()) };
+}
+
+function resumeInput(state: ReturnType<typeof initialState>) {
+  return { budget: state.budget, modelCalls: state.modelCalls, reports: state.reports,
+    ...resumeContext(state), ...(state.recovery === undefined ? {} : { recovery: state.recovery }) };
+}
+
+function optionalInheritedTools(inheritedTools: readonly string[] | undefined) {
+  return inheritedTools === undefined ? {} : { inheritedTools };
+}
+
 function deliveryState(checkpoint: import('../../contracts/state/checkpoints.js').RunCheckpoint,
   plan: Parameters<typeof initialState>[0], now: number) {
   if (checkpoint.execution !== undefined) return decodeState(checkpoint.execution.state);
@@ -133,6 +153,12 @@ function loopDependencies(deps: DurableDriverDependencies, isolated: boolean) {
   if (!isolated) return deps;
   const { clientTools: _client, userMemory: _memory, contextEvidence: _evidence, agents: _agents, ...textOnly } = deps;
   return { ...textOnly, askUser: false }; // isolated runs (e.g. titles) never stop to ask
+}
+
+function sharedTokenAccounting(deps: DurableDriverDependencies, scope: ReturnType<typeof scopeFromAuthenticatedIdentity>,
+  runId: RunClaim['runId'], isolated: boolean) {
+  if (isolated || !deps.sharedTaskTokenBudget) return {};
+  return { taskTokens: () => deps.journal.taskTokens?.(scope, runId) ?? Promise.resolve(undefined) };
 }
 
 /**

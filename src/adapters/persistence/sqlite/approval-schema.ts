@@ -1,4 +1,13 @@
 /** S0 approval schema. Apply after the run and tool schema. */
+/**
+ * Checkpoint loads read every approval of a run in (created_at_ms, id) order. Without a run_id index that is a full
+ * scan of a table whose rows carry up to 384 KB of arguments and tool snapshot, plus a temp sort (measured: 3.8k rows,
+ * 7.9 ms average and 250 ms worst per load, up to 21 loads per 10 s).
+ */
+export const APPROVALS_BY_RUN_SCHEMA = `
+CREATE INDEX viper_engine.approvals_by_run ON approvals (run_id, created_at_ms, id);
+`;
+
 export const APPROVAL_SPIKE_SCHEMA = `
 CREATE TABLE viper_engine.approvals (
   id TEXT PRIMARY KEY NOT NULL, actor_id TEXT NOT NULL, app_id TEXT NOT NULL, tenant_key TEXT NOT NULL,

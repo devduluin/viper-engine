@@ -54,6 +54,6 @@ function encode(value: unknown, ancestors: Set<object>, depth: number): string {
   throw new Error('Unsupported canonical JSON value');
 }
 
-export function canonicalJson(value: unknown): string {
-  return encode(value, new Set(), 0);
+export function canonicalJson(value: unknown, initialDepth = 0): string {
+  return encode(value, new Set(), initialDepth);
 }

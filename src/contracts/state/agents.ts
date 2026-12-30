@@ -1,6 +1,8 @@
 import type { ConversationId, RunId } from '../identity/ids.js';
 import type { TrustedScope } from '../identity/scope.js';
 import type { RunStatus } from './run-state.js';
+import type { LeaseToken } from './leases.js';
+import type { StateResult } from './result.js';
 
 /** A sub-agent run as its parent sees it (PLAN-SUBAGENTS §3). */
 export interface AgentChildRecord {
@@ -43,6 +45,8 @@ export interface AgentChildInput {
  */
 export interface AgentRunStore {
   lineage(scope: TrustedScope, runId: RunId): Promise<RunLineage | undefined>;
+  /** Lock and fence the parent's agent operations in the same write transaction. */
+  lockParent(scope: TrustedScope, runId: RunId, lease: LeaseToken | undefined, at: number): Promise<StateResult<void>>;
   findSpawn(scope: TrustedScope, parentRunId: RunId, spawnKey: string): Promise<AgentChildRecord | undefined>;
   /** Children of the whole tree under `rootRunId`: live ones and all ever spawned. */
   treeCounts(scope: TrustedScope, rootRunId: RunId): Promise<{ readonly live: number; readonly total: number }>;
@@ -50,6 +54,7 @@ export interface AgentRunStore {
   liveProfiles(scope: TrustedScope, rootRunId: RunId): Promise<readonly string[]>;
   createChild(scope: TrustedScope, input: AgentChildInput): Promise<AgentChildRecord>;
   children(scope: TrustedScope, parentRunId: RunId): Promise<readonly AgentChildRecord[]>;
+  awaitedChildren(scope: TrustedScope, parentRunId: RunId): Promise<readonly AgentChildRecord[]>;
   /** Records awaits links (already satisfied for settled children) and returns how many are still open. */
   awaitChildren(scope: TrustedScope, parentRunId: RunId, links: readonly { readonly linkId: string; readonly childRunId: RunId }[], at: number): Promise<number>;
   /** Text of the child's last assistant message, at most `maxBytes` UTF-8 bytes (cut marked). */

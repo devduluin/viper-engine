@@ -1,3 +1,4 @@
+import { ACCEPTED_GRACE_MS } from '../../../contracts/state/approval-state.js';
 import { parseId } from '../../../contracts/identity/ids.js';
 import type { TrustedScope } from '../../../contracts/identity/scope.js';
 import type { ApprovalBinding, ApprovalId } from '../../../contracts/state/approval-state.js';
@@ -132,7 +133,8 @@ export class PostgresApprovalStore implements ApprovalStore {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000) throw new RangeError('Invalid expiry batch size');
     const result = await this.pool.query(`UPDATE viper_engine.approvals SET status = 'expired', revision = revision + 1,
         updated_at = ${MS_PARAM(1)}
-      WHERE id IN (SELECT id FROM viper_engine.approvals WHERE status IN ('pending', 'accepted') AND expires_at <= ${MS_PARAM(1)}
+      WHERE id IN (SELECT id FROM viper_engine.approvals WHERE (status = 'pending' AND expires_at <= ${MS_PARAM(1)})
+        OR (status = 'accepted' AND expires_at + make_interval(secs => ${ACCEPTED_GRACE_MS / 1000}) <= ${MS_PARAM(1)})
         ORDER BY expires_at LIMIT $2 FOR UPDATE SKIP LOCKED)`, [at, limit]);
     return result.rowCount ?? 0;
   }

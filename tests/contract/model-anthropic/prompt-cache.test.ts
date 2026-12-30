@@ -77,3 +77,21 @@ test('prompt cache on with a static and a per-run system message: only the first
   const stable = (body: Record<string, unknown>) => JSON.stringify([body['tools'], (body['system'] as unknown[])[0]]);
   assert.equal(stable(second), stable(first), 'tools and the first system block stay byte-identical');
 });
+
+test('stableToolCount pins the tools cache breakpoint at the last pinned tool so added active tools keep the prefix cached', async () => {
+  const fake = new FakeAnthropic(text(2));
+  const gateway = fake.gateway(on);
+  const pinned = [
+    { name: 'viper__search_tools', description: 'Search', inputSchema: { type: 'object' } },
+    { name: 'os__read', description: 'Read', inputSchema: { type: 'object' } },
+  ];
+  const extra = { name: 'ext__execute', description: 'Exec', inputSchema: { type: 'object' } };
+  await gateway.generate(request([system, user], { tools: pinned, stableToolCount: 2 }));
+  await gateway.generate(request([system, user, assistant, result], { tools: [...pinned, extra], stableToolCount: 2 }));
+  const [first, second] = [fake.bodies[0]!, fake.bodies[1]!];
+  const firstTools = first['tools'] as { cache_control?: unknown }[];
+  const secondTools = second['tools'] as { cache_control?: unknown }[];
+  assert.deepEqual(firstTools.map(item => item.cache_control ?? null), [null, { type: 'ephemeral', ttl: '5m' }]);
+  assert.deepEqual(secondTools.map(item => item.cache_control ?? null), [null, { type: 'ephemeral', ttl: '5m' }, null]);
+  assert.equal(JSON.stringify(secondTools.slice(0, 2)), JSON.stringify(firstTools));
+});

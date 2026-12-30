@@ -5,12 +5,21 @@ function backoff(state: WorkerState, failures: number): number {
   return Math.min(state.config.maxErrorBackoffMs, state.config.errorBackoffMs * (2 ** Math.min(failures - 1, 30)));
 }
 async function pause(state: WorkerState, ms: number): Promise<void> {
-  try { await delay(ms, { signal: state.signal }); } catch (error) { if (!state.signal.aborted) throw error; }
+  const wake = new AbortController();
+  const stopWake = state.deps.subscribeWake?.(() => wake.abort());
+  const onStop = () => wake.abort();
+  state.signal.addEventListener('abort', onStop, { once: true });
+  try { await delay(ms, { signal: wake.signal }); }
+  catch (error) { if (!state.signal.aborted && !wake.signal.aborted) throw error; }
+  finally { stopWake?.(); state.signal.removeEventListener('abort', onStop); }
 }
 
 export async function deliveryLoop(state: WorkerState, slot: number) {
-  let failures = 0;
+  let failures = 0; let woken = false;
+  // A wake that arrives while this slot still works (an approval granted before the lease is released) must not be lost.
+  const stopWake = state.deps.subscribeWake?.(() => { woken = true; });
   while (!state.signal.aborted) {
+    woken = false;
     let waitMs = state.config.pollMs;
     state.active += 1; state.maxActive = Math.max(state.maxActive, state.active);
     try {
@@ -27,8 +36,10 @@ export async function deliveryLoop(state: WorkerState, slot: number) {
         await state.emit({ type: 'failure', slot, code: state.deps.classify(error) });
       }
     } finally { state.active -= 1; }
+    if (woken && failures === 0) waitMs = 0;
     if (!state.signal.aborted) await pause(state, waitMs);
   }
+  stopWake?.();
 }
 
 export async function maintenanceLoop(state: WorkerState) {

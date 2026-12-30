@@ -9,7 +9,8 @@ export function streamRequest(request: FastifyRequest) {
   const header = cursorValue(singleHeader(request, 'last-event-id')); const cursor = cursorValue(query['cursor']);
   if (header !== undefined && cursor !== undefined && header !== cursor) throw new ApiFailure('INVALID_REQUEST');
   const selected = cursor ?? header;
-  return { runId: parseId('run', resourceId(params['runId'])), ...(selected === undefined ? {} : { cursor: selected }) };
+  return { runId: parseId('run', resourceId(params['runId'])),
+    progress: singleHeader(request, 'x-viper-run-progress') === '1', ...(selected === undefined ? {} : { cursor: selected }) };
 }
 
 function cursorValue(value: unknown): string | undefined {

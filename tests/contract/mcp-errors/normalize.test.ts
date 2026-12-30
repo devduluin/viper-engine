@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { normalizeMcpToolResult, normalizeMcpTransportFailure } from '../../../src/adapters/mcp/errors/normalize.js';
+import { recoveryEvidence } from '../../../src/agent/execution/recovery-evidence.js';
 import { transportFailureCode } from '../../../src/adapters/mcp/errors/classify.js';
 import type { McpFailureCode } from '../../../src/contracts/mcp/outcome.js';
 
@@ -63,4 +64,12 @@ test('transport certainty is separate from retry hints and never assumes remote 
     assert.equal(result.error.retryable, true);
     assert.equal('retry' in result, false);
   }
+});
+
+test('recovery evidence in the result _meta stays private and is readable from the normalized outcome', () => {
+  const outcome = normalizeMcpToolResult({ isError: true, content: [{ type: 'text', text: 'refused' }],
+    _meta: { 'viper/recovery': { notExecuted: true, checks: ['a'] } } });
+  assert.deepEqual(recoveryEvidence(outcome), { notExecuted: true, checks: ['a'] });
+  assert.equal(JSON.stringify(outcome.content).includes('notExecuted'), false);
+  assert.equal(recoveryEvidence(normalizeMcpToolResult({ isError: true, content: [] })), undefined);
 });

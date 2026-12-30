@@ -68,7 +68,8 @@ export class McpConnectionPool {
     }
     const current = this.cached(key, record.value);
     if (current !== undefined) return { ok: true, connection: current };
-    if (this.live.has(key)) await this.releaseKey(key);
+    const stale = this.live.get(key);
+    if (stale !== undefined) await this.retireLive(key, stale.connection);
     const generation = this.generations.get(key) ?? {};
     this.generations.set(key, generation);
     const pending = this.opening.get(key) ?? this.boundedOpen(scope, snapshotConnection(record.value), key, generation);
@@ -106,6 +107,12 @@ export class McpConnectionPool {
     const opening = [...this.opening.values()];
     await Promise.all([...new Set([...this.live.keys(), ...this.opening.keys()])].map(key => this.releaseKey(key)));
     await Promise.allSettled(opening);
+  }
+
+  private async retireLive(key: string, expected: McpConnection): Promise<void> {
+    if (this.live.get(key)?.connection !== expected) return;
+    this.live.delete(key);
+    await expected.close();
   }
 
   private async releaseKey(key: string): Promise<void> {
@@ -167,7 +174,11 @@ export class McpConnectionPool {
       const latest = await this.options.directory.get(owner.scope, owner.connection.id);
       await authorize();
       if (!latest.ok) { await connection.close(); return fail('not_found'); }
+      const blocked = admission(latest.value);
+      if (blocked !== undefined) { await connection.close(); return fail(blocked); }
+      const previous = this.live.get(poolKey(owner.scope, owner.connection.id));
       this.live.set(poolKey(owner.scope, owner.connection.id), { connection, version: connectionVersion(latest.value), id: owner.connection.id });
+      if (previous !== undefined && previous.connection !== connection) await previous.connection.close();
       return { ok: true, connection };
     } catch (error) {
       await connection?.close();

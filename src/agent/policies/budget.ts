@@ -50,6 +50,10 @@ export class RunBudget {
     this.steps += 1;
   }
 
+  isFinalStep(): boolean {
+    return this.limits.reserveFinalStep === true && this.steps === this.limits.maxSteps;
+  }
+
   /** Atomic batch reservation before appending proposals: a refused batch leaves no pending IDs. */
   propose(calls: readonly ToolCall[], index: ToolIndex): void {
     if (calls.length > this.limits.maxToolCalls - this.toolCalls) throw new BudgetExceeded('tool_call_limit');

@@ -10,7 +10,7 @@ import { SqliteConversationStore, SqliteRunStore } from '../../../src/adapters/p
 import { SqliteToolCallLedger } from '../../../src/adapters/persistence/sqlite/tool-call-ledger.js';
 import { SqliteWorkerControl } from '../../../src/adapters/persistence/sqlite/worker-control.js';
 import { parseId } from '../../../src/contracts/identity/ids.js';
-import { APPROVAL_ARGUMENTS_DIGEST, parseArgumentsDigest } from '../../../src/contracts/state/approval-state.js';
+import { ACCEPTED_GRACE_MS, APPROVAL_ARGUMENTS_DIGEST, parseArgumentsDigest } from '../../../src/contracts/state/approval-state.js';
 import { createFingerprint } from '../../../src/shared/fingerprints/fingerprint.js';
 import { AT, digest, event, other, owner, proposalSnapshot } from '../postgres/fixtures.js';
 
@@ -152,5 +152,27 @@ test('maintenance expires a waiting approval and worker deferral is fenced and i
     assert.equal(await leases.claimNext('next', now, 1000), undefined);
     assert.ok((await runs.requestCancellation(owner, run, now, [])).ok);
     assert.ok(await leases.claimNext('next', now, 1000));
+  } finally { await pool.end(); }
+});
+
+test('an accepted approval survives the decision deadline of its batch, for a limited grace only', async () => {
+  const pool = new SqlitePool({ engine: ':memory:' });
+  try {
+    const { approvals, setNow } = await setup(pool);
+    let now = AT;
+    const clock = () => now;
+    const worker = new SqliteWorkerControl(pool, { baseMs: 100, maxMs: 2000, authenticationMs: 500 }, clock);
+    assert.ok((await approvals.propose(owner, input)).ok);
+    assert.ok((await new SqliteRunStore(pool, clock).transition(owner, run, { to: 'waiting_for_approval', expectedRevision: 2, at: AT, events: [] })).ok);
+    assert.ok((await approvals.decide(owner, approval, { to: 'accepted', expectedRevision: 1, at: AT, events: [] })).ok);
+    now = input.expiresAt;
+    setNow(now);
+    await worker.maintain(10);
+    assert.equal(await approvals.expireDue(now, 10), 0);
+    const kept = await approvals.get(owner, approval);
+    assert.ok(kept.ok && kept.value.status === 'accepted');
+    now = input.expiresAt + ACCEPTED_GRACE_MS;
+    setNow(now);
+    assert.equal(await approvals.expireDue(now, 10), 1);
   } finally { await pool.end(); }
 });

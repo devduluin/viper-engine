@@ -120,32 +120,33 @@ export function askRequestOf(message: Message | undefined): AskRequest | undefin
   return typeof parsed === 'string' ? undefined : parsed;
 }
 
-/** Questions already answered in the current run: answers after the last user message that is not an answer. */
-export function questionsAnswered(history: readonly Message[]): number {
-  let count = 0;
-  for (let index = history.length - 1; index >= 0; index--) {
-    const message = history[index]!;
-    if (message.role !== 'user') continue;
-    if (jsonBlock(message, ASK_ANSWER_KIND) === undefined) break;
-    count++;
-  }
-  return count;
+/** Count questions issued by this run regardless of how the user responded. */
+export function countAskRequests(history: readonly Message[], runMessageIds?: readonly Message['id'][]): number {
+  const ids = runMessageIds === undefined ? undefined : new Set(runMessageIds);
+  return history.filter(message => (ids === undefined || ids.has(message.id)) && askRequestOf(message) !== undefined).length;
 }
 
-/**
- * Why a structured answer does not fit the open request, or undefined when it does. A plain typed reply (no answer json)
- * is always accepted: text channels (Telegram, email) and clients without the choice card can only type, e.g. "1" or a
- * label, and the model interprets it. Only structured answers from the choice card are checked strictly.
- */
+/** Why an answer does not fit the open request, or undefined when it does. */
 export function answerProblem(request: AskRequest, answer: Message): string | undefined {
   const data = jsonBlock(answer, ASK_ANSWER_KIND);
-  if (data === undefined) return undefined;
+  if (data === undefined) return request.allowFreeText ? undefined : plainSelectionProblem(request, answer);
   const selected = data['selected'];
   const selection = selectionProblem(request, selected);
   if (selection !== undefined) return selection;
   const typed = typedAnswer(request, data['freeText']);
   if (typeof typed !== 'boolean') return typed;
   return (selected as unknown[]).length === 0 && !typed ? 'choose an option or type an answer' : undefined;
+}
+
+/** Text-only clients can still choose by number, ID or an unambiguous exact label. */
+function plainSelectionProblem(request: AskRequest, answer: Message): string | undefined {
+  const text = answer.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n').trim();
+  const named = request.options.filter(option => option.id === text || option.label === text);
+  if (named.length === 1) return undefined;
+  if (!/^\d+(?:\s*,\s*\d+)*$/.test(text)) return 'choose an offered option without free text';
+  const selected = [...new Set(text.split(',').map(number => request.options[Number(number) - 1]?.id))];
+  if (selected.includes(undefined)) return 'selected contains an option that was not offered';
+  return selectionProblem(request, selected);
 }
 
 function selectionProblem(request: AskRequest, selected: unknown): string | undefined {

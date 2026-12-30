@@ -17,6 +17,7 @@ import { assertSchemaReady } from '../database.js';
 import { SqliteRunStore } from '../../adapters/persistence/sqlite/run-store.js';
 import { SqliteWorkerControl } from '../../adapters/persistence/sqlite/worker-control.js';
 import { isSqlitePool } from '../database-dialect.js';
+import { cancelHubFor } from '../../shared/async/cancel-hub.js';
 export type { WorkerEvent, WorkerHandle, WorkerStatus } from '../../application/worker/types.js';
 
 export interface EngineWorkerOptions extends Omit<WorkerOptions, 'workerId'> {
@@ -44,10 +45,15 @@ export function createEngineWorker(pool: SqlPool, engineOptions: Omit<ViperEngin
     instructions: workerInstructions(configured, saved),
     onDeliveryFailure: async (claim, error) => {
       const deferred = await control.defer(claim, workerFailureCode(error));
+      // Without this line a step that keeps throwing leaves no trace of why.
+      console.warn(JSON.stringify({ event: 'viper_delivery_failed', runId: claim.runId,
+        failures: deferred.ok ? deferred.value.failures : null,
+        error: error instanceof Error ? `${error.name}: ${error.message}`.slice(0, 200) : typeof error }));
       if (deferred.ok && deferred.value.failures >= maxFailures) await deadLetter(runs, claim, clock, ids);
     },
   });
   const host = createWorkerHost({ engine, clock, maintain: limit => control.maintain(limit), classify: workerFailureCode,
+    subscribeWake: onWake => cancelHubFor(pool).subscribeWake(onWake),
     ...(options.onEvent === undefined ? {} : { onEvent: options.onEvent }) },
   { ...options, workerId: options.workerId ?? `worker-${randomUUID()}` });
   return options.schemaCheck === false ? host : guardWorkerSchema(host, () => assertSchemaReady(pool));

@@ -120,3 +120,24 @@ test('cancellation while holding an approval batch settles undispatched proposal
   assertMessageHistory([...h.input.history.messages, ...result.messages], { allowPendingToolCalls: false });
   assert.equal(mcp.calls.length, 0);
 });
+
+test('cancellation mid-holdForApproval does not duplicate earlier rejected tool reports or messages', async () => {
+  const controller = new AbortController();
+  const reported: string[] = [];
+  const h = harness([callsOf(['c1', 'missing'], ['c2', 'save'], ['c3', 'lookup'])], new StubMcp(() => assert.fail('must not execute')), {
+    input: { signal: controller.signal },
+    deps: {
+      policy: { decide: tool => tool.alias === 'save' ? 'requires_approval' : 'execute' },
+      onEvent: event => {
+        if (event.type !== 'tool_call_reported') return;
+        reported.push(`${event.report.id}:${event.report.status}`);
+        if (event.report.id === 'c2' && event.report.status === 'awaiting_approval') controller.abort();
+      },
+    },
+  });
+  const result = await run(h);
+  assert.equal(result.status, 'cancelled');
+  assert.deepEqual(reported, ['c1:rejected', 'c2:awaiting_approval', 'c2:cancelled', 'c3:cancelled']);
+  assert.deepEqual(result.toolCalls.map(call => `${call.id}:${call.status}`), ['c1:rejected', 'c2:cancelled', 'c3:cancelled']);
+  assertMessageHistory([...h.input.history.messages, ...result.messages], { allowPendingToolCalls: false });
+});

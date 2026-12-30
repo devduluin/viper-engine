@@ -31,7 +31,7 @@ test('upgrading PostgreSQL from 18 keeps runs and widens status and event types'
   await pool.query(`INSERT INTO viper_engine.conversations (id, actor_id, app_id, tenant_key) VALUES ('conv-1', $1, $2, $3)`, OWNER);
   await pool.query(`INSERT INTO viper_engine.runs (id, actor_id, app_id, tenant_key, conversation_id, status)
     VALUES ('run-old', $1, $2, $3, 'conv-1', 'completed')`, OWNER);
-  assert.deepEqual((await migrate(pool, migrations)).applied, [19, 20, 21, 22]);
+  assert.deepEqual((await migrate(pool, migrations)).applied, [19, 20, 21, 22, 23]);
   const old = await pool.query(`SELECT status, depth, parent_run_id FROM viper_engine.runs WHERE id = 'run-old'`);
   assert.deepEqual(old.rows[0], { status: 'completed', depth: 0, parent_run_id: null });
   const kind = await pool.query(`SELECT kind FROM viper_engine.conversations WHERE id = 'conv-1'`);

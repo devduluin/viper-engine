@@ -68,3 +68,18 @@ test('mode profile env overrides engine defaults, rejects invalid values and enf
   }
   assert.throws(() => parseBudgetProfiles({ VIPER_RUN_LOW_MAX_DURATION_MS: '2147483648' }));
 });
+test('closing starts late enough for a long conversation, and earlier when its prompt is not cached', () => {
+  const settle = (budget: TokenBudget, cacheReadTokens: number) => {
+    const { reserved } = budget.reserve(60_000, 2048);
+    budget.settle(reserved, { source: 'provider', inputTokens: 60_000, outputTokens: 200, totalTokens: 60_200, cacheReadTokens,
+      cacheWriteTokens: 0 === cacheReadTokens ? 60_000 : 0 });
+  };
+  const warm = new TokenBudget(100_000);
+  assert.equal(warm.shouldClose(60_000, 2048, 1024), false, 'a fresh run may call the model with tools');
+  settle(warm, 0);
+  assert.equal(warm.shouldClose(60_000, 2048, 1024), false, 'the cached prompt is cheap to send again');
+  const cold = new TokenBudget(100_000);
+  const { reserved } = cold.reserve(60_000, 2048);
+  cold.settle(reserved, { source: 'provider', inputTokens: 60_000, outputTokens: 200, totalTokens: 60_200 });
+  assert.equal(cold.shouldClose(60_000, 2048, 1024), true, 'an uncached prompt does not fit again');
+});

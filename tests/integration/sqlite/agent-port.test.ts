@@ -4,6 +4,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { SqlitePool } from '../../../src/adapters/persistence/sqlite/pool.js';
 import { migrateSqlitePrototype } from '../../../src/adapters/persistence/sqlite/migrate.js';
+import { SqliteRunLeaseStore } from '../../../src/adapters/persistence/sqlite/lease-store.js';
 import { sqliteApiDatabase } from '../../../src/bootstrap/api-database-sqlite.js';
 import { createAgentPort, applyAgentProfile } from '../../../src/application/durable/agents.js';
 import { parseId } from '../../../src/contracts/identity/ids.js';
@@ -34,14 +35,14 @@ test('AgentPort guards: profile, key, limits, idempotent key, foreign wait, canc
     await assert.rejects(port.spawn({ task, profile: 'explorer', key: 'bad key!' }), /key/);
     const a = await port.spawn({ task, profile: 'explorer', key: 'a' });
     assert.equal((await port.spawn({ task, profile: 'explorer', key: 'a' })).id, a.id, 'same key = same sub-agent');
-    await port.spawn({ task, profile: 'explorer', key: 'b' });
+    const b = await port.spawn({ task, profile: 'explorer', key: 'b' });
     await assert.rejects(port.spawn({ task, profile: 'explorer', key: 'c' }), { code: 'AGENT_LIMIT_REACHED' });
     await assert.rejects(port.wait([runId]), { code: 'AGENT_NOT_FOUND' });
     assert.deepEqual((await port.cancel([a.id])).map(view => view.id), [a.id]);
     const cancelRequested = (await pool.query(`SELECT cancel_requested_at_ms FROM viper_engine.runs WHERE id = ?`, [a.id])).rows[0];
     assert.notEqual((cancelRequested as Record<string, unknown>)['cancel_requested_at_ms'], null);
     // A child may not spawn: its own port refuses by depth.
-    const child = (await database.snapshot(stores => stores.agents.lineage(scope, parseId('run', a.id))))!;
+    const child = (await database.snapshot(stores => stores.agents.lineage(scope, parseId('run', b.id))))!;
     const childPort = createAgentPort({ options: { database, profiles }, scope, run: child, ids, now: () => 1 });
     await assert.rejects(childPort.spawn({ task, profile: 'explorer', key: 'deep' }), { code: 'AGENT_DEPTH_LIMIT' });
 
@@ -49,6 +50,44 @@ test('AgentPort guards: profile, key, limits, idempotent key, foreign wait, canc
     const plan = { tools: [tool('os_file_read'), tool('os_shell_run')] };
     assert.deepEqual(applyAgentProfile(plan, profiles[0], ids).tools.map(item => item.alias), ['os_file_read']);
     assert.deepEqual(applyAgentProfile(plan, undefined, ids).tools, [], 'unknown profile gets no tools');
+  } finally { await pool.end(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('only the current worker can change child work and resume reports from explicit waits', async () => {
+  const dir = await mkdtemp(path.join(process.cwd(), 'sqlite-agent-fence-'));
+  const pool = new SqlitePool({ engine: path.join(dir, 'engine.db') });
+  try {
+    await migrateSqlitePrototype(pool);
+    let at = 1_800_000_000_000;
+    const clock = () => at;
+    const leases = new SqliteRunLeaseStore(pool, clock);
+    const database = sqliteApiDatabase(pool, clock);
+    const scope = testScope();
+    const conversationId = parseId('conversation', 'conv-fence');
+    const runId = parseId('run', 'run-fence');
+    await database.transaction(async stores => {
+      await stores.conversations.create(scope, { id: conversationId, at });
+      await stores.runs.create(scope, { id: runId, conversationId, at, events: [] });
+    });
+    const run = (await database.snapshot(stores => stores.agents.lineage(scope, runId)))!;
+    const first = (await leases.claimNext('first', at, 1000))!;
+    at++;
+    const binding = { options: { database, profiles }, scope, run, ids, now: clock };
+    const stale = createAgentPort({ ...binding, lease: first.lease });
+    const awaited = await stale.spawn({ task: 'Read the first item.', profile: 'explorer', key: 'awaited' });
+    const other = await stale.spawn({ task: 'Read the other item.', profile: 'explorer', key: 'other' });
+    const wait = await stale.wait(['awaited', awaited.id, 'awaited']);
+    assert.equal(wait.open, 1);
+    at = first.expiresAt + 1;
+    const resumed = (await leases.claimNext('resumed', at, 1000))!;
+    assert.equal(resumed.runId, runId);
+    await assert.rejects(stale.spawn({ task: 'Read another item.', profile: 'explorer', key: 'stale' }), { code: 'lease_lost' });
+    await assert.rejects(stale.cancel([other.id]), { code: 'lease_lost' });
+    await assert.rejects(stale.wait([other.id]), { code: 'lease_lost' });
+    await pool.query("UPDATE viper_engine.runs SET status = 'completed' WHERE id IN (?, ?)", [awaited.id, other.id]);
+    const fresh = createAgentPort({ ...binding, lease: resumed.lease });
+    assert.deepEqual((await fresh.awaitedReports()).map(report => report.id), [awaited.id]);
+    assert.deepEqual((await fresh.status()).map(child => child.id).sort(), [awaited.id, other.id].sort());
   } finally { await pool.end(); await rm(dir, { recursive: true, force: true }); }
 });
 

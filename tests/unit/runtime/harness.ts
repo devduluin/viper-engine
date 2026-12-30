@@ -26,7 +26,7 @@ export function callsOf(...calls: readonly [id: string, name: string, args?: Jso
   return decided({ kind: 'tool_calls', calls: calls.map(([id, name, args]) => ({ id, name, arguments: args ?? {} })) });
 }
 
-export function runtimeTool(alias: string, name = alias): RuntimeTool {
+export function runtimeTool(alias: string, name = alias, readOnly = false): RuntimeTool {
   const connection = testConnection();
   return {
     alias,
@@ -34,6 +34,7 @@ export function runtimeTool(alias: string, name = alias): RuntimeTool {
     definition: {
       ref: { connectionId: connection.id, serverId: connection.serverId, name, definitionVersion: 'v1' },
       inputSchema: { type: 'object' },
+      ...(readOnly ? { annotations: { readOnlyHint: true } } : {}),
     },
   };
 }

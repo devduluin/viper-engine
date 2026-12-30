@@ -12,7 +12,7 @@ import type { StateResult } from '../../../contracts/state/result.js';
 import { applyRunTransition, requestRunCancellation } from '../../../contracts/state/transitions.js';
 import type { RunTransitionRequest } from '../../../contracts/state/transitions.js';
 import { TOOL_CALL_STATUSES } from '../../../contracts/state/tool-call-state.js';
-import { appendEvents, leaseConflict, lockRun, NOT_FOUND } from './run-lock.js';
+import { appendEvents, leaseConflict, lockAncestorsTopDown, lockRun, NOT_FOUND } from './run-lock.js';
 import type { LockedRun } from './run-lock.js';
 import {
   asRow, CONVERSATION_COLUMNS, conversationRecord, member, MS_PARAM, ownerColumns, RUN_COLUMNS, runRecord,
@@ -130,6 +130,7 @@ export class PostgresRunStore implements RunStore {
     decide: (run: LockedRun, tx: SqlQueryable) => Promise<StateResult<RunRecord>>,
   ): Promise<StateResult<RunRecord>> {
     return withTransaction(this.pool, async tx => {
+      await lockAncestorsTopDown(tx, scope, id);
       const locked = await lockRun(tx, scope, id);
       if (!locked.ok) return locked;
       const next = await decide(locked.value, tx);

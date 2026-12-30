@@ -12,7 +12,9 @@ export interface AnthropicModelConfig {
   readonly fallbacks: boolean;
   readonly maxRetries: number;
   /** VIPER_MODEL_PROMPT_CACHE (true/false, default true) with VIPER_MODEL_PROMPT_CACHE_TTL (5m default, or 1h). */
-  readonly promptCache: { readonly enabled: boolean; readonly ttl: '5m' | '1h' };
+  readonly promptCache: { readonly enabled: boolean; readonly ttl: '5m' | '1h';
+    /** VIPER_MODEL_PROMPT_CACHE_KEEPALIVE: pings that hold a 5m cache while a run waits (0-9, default 3, 0 = off). */
+    readonly keepAlivePings: number };
 }
 
 function effortOf(raw: string | undefined): ModelEffort {
@@ -34,7 +36,9 @@ function promptCacheOf(env: Environment): AnthropicModelConfig['promptCache'] {
   const enabled = booleanOf(env['VIPER_MODEL_PROMPT_CACHE'], 'VIPER_MODEL_PROMPT_CACHE', true);
   const ttl = env['VIPER_MODEL_PROMPT_CACHE_TTL']?.trim().toLowerCase() || '5m';
   if (ttl !== '5m' && ttl !== '1h') throw new Error('VIPER_MODEL_PROMPT_CACHE_TTL must be 5m or 1h');
-  return Object.freeze({ enabled, ttl });
+  const pings = env['VIPER_MODEL_PROMPT_CACHE_KEEPALIVE']?.trim() || '3';
+  if (!/^\d$/.test(pings)) throw new Error('VIPER_MODEL_PROMPT_CACHE_KEEPALIVE must be 0-9');
+  return Object.freeze({ enabled, ttl, keepAlivePings: Number(pings) });
 }
 
 function text(env: Environment, key: string, fallback?: string): string {

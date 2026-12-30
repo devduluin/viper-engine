@@ -7,6 +7,7 @@ import { refreshSessionCatalog } from './session-catalog.js';
 import { activateSession } from './session-lifecycle.js';
 import type { InputAction, SessionState } from './session-state.js';
 import { SessionError } from './session-state.js';
+import { answerProblem, askRequestOf } from '../../agent/runtime/ask-user.js';
 
 export function inputFingerprint(action: InputAction): string {
   parseId('input', action.inputId);
@@ -17,6 +18,8 @@ export async function submitSessionInput(state: SessionState, action: InputActio
   if (state.result.status !== 'waiting_for_input') throw new SessionError('invalid_state');
   const content = parseContent(action.content);
   const message = parseMessage({ id: state.deps.ids.next('message'), role: 'user', content });
+  const request = askRequestOf([...state.context.state.history].reverse().find(item => item.role === 'assistant'));
+  if (request !== undefined && answerProblem(request, message) !== undefined) throw new SessionError('invalid_input');
   await refreshSessionCatalog(state);
   await activateSession(state, async () => {
     await appendRuntimeMessages(state.context, [message]);

@@ -5,6 +5,7 @@ import type { McpToolDefinition } from '../../contracts/mcp/catalog.js';
 import type { McpContext } from '../../contracts/mcp/identity.js';
 import { assertMcpToolBinding, mcpToolKey } from '../../contracts/mcp/identity.js';
 import type { ModelToolDefinition } from '../../contracts/models/gateway.js';
+import { canonicalJson } from '../../shared/fingerprints/canonical-json.js';
 
 /**
  * One authorized MCP tool offered to the model under an application-chosen alias.
@@ -22,11 +23,17 @@ export interface ToolIndex {
   find(alias: string): RuntimeTool | undefined;
 }
 
+/** Fields in a fixed order: a server may send the same schema with its fields shuffled after each restart or refresh, and other
+ * bytes in the tool list drop the prompt cache of every open conversation. */
+function stableSchema(schema: McpToolDefinition['inputSchema']) {
+  return parseJsonObject(JSON.parse(canonicalJson(schema)));
+}
+
 function modelTool(tool: RuntimeTool): ModelToolDefinition {
   const description = tool.definition.description;
   return Object.freeze({
     name: tool.alias,
-    inputSchema: parseJsonObject(tool.definition.inputSchema),
+    inputSchema: stableSchema(tool.definition.inputSchema),
     ...(description === undefined ? {} : { description }),
   });
 }

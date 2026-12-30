@@ -1,7 +1,12 @@
 export type BudgetMode = 'low' | 'medium' | 'high';
+export const RUN_TOKEN_BUDGETS = [2_500_000, 5_000_000, 10_000_000, 'auto'] as const;
+export const AUTO_RUN_TOKEN_CEILING = 15_000_000;
+export type RunTokenBudget = typeof RUN_TOKEN_BUDGETS[number];
 export interface ModeBudget {
   readonly maxTotalTokens: number; readonly maxModelCalls: number; readonly maxToolCalls: number;
   readonly maxOutputTokens: number; readonly maxDurationMs: number;
+  /** When set, the last round is reserved for a tool-free answer. */
+  readonly maxSteps?: number;
 }
 export interface BudgetProfiles { readonly hardMaxTotalTokens: number; readonly low: ModeBudget; readonly medium: ModeBudget; readonly high: ModeBudget }
 const profile = (maxTotalTokens: number, maxModelCalls: number, maxToolCalls: number, maxOutputTokens: number, maxDurationMs: number): ModeBudget =>
@@ -14,6 +19,7 @@ export function validateBudgetProfiles(input: BudgetProfiles): BudgetProfiles {
   const copy = (mode: BudgetMode): ModeBudget => {
     const selected = input[mode];
     for (const key of ['maxTotalTokens', 'maxModelCalls', 'maxToolCalls', 'maxOutputTokens', 'maxDurationMs'] as const) positive(selected[key]);
+    if (selected.maxSteps !== undefined) positive(selected.maxSteps);
     if (selected.maxDurationMs > 2147483647) throw new RangeError('Mode budget duration exceeds timer range');
     if (selected.maxOutputTokens > selected.maxTotalTokens) throw new RangeError('Mode output exceeds token budget');
     return Object.freeze({ ...selected, maxTotalTokens: Math.min(selected.maxTotalTokens, input.hardMaxTotalTokens) });

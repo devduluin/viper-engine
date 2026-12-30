@@ -40,6 +40,18 @@ export function leaseConflict(run: LockedRun, lease: LeaseToken | undefined, at:
 
 const NOT_FOUND = Object.freeze({ code: 'not_found', message: 'Record not found' } as const);
 
+/** Acquire the lineage before any leaf lock in transactions that can settle a run. */
+export async function lockAncestorsTopDown(tx: SqlQueryable, scope: TrustedScope, id: RunId): Promise<void> {
+  await tx.query(`SELECT r.id FROM viper_engine.runs r WHERE r.id IN (
+    WITH RECURSIVE anc AS (
+      SELECT id, parent_run_id FROM viper_engine.runs
+        WHERE id = $1 AND actor_id = $2 AND app_id = $3 AND tenant_key = $4
+      UNION ALL
+      SELECT p.id, p.parent_run_id FROM viper_engine.runs p JOIN anc ON p.id = anc.parent_run_id
+    ) SELECT id FROM anc
+  ) ORDER BY r.depth ASC, r.id ASC FOR UPDATE`, [id, ...ownerColumns(scope)]);
+}
+
 /**
  * Every write that appends events locks its run row first. That one lock order
  * (run -> tool call -> approval) serializes sequence allocation and avoids deadlocks.

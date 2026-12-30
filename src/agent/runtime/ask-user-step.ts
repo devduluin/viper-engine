@@ -3,7 +3,7 @@ import type { JsonObject } from '../../contracts/messages/json.js';
 import type { ModelDecision } from '../../contracts/models/decision.js';
 import { parseMessage } from '../../contracts/messages/parse-message.js';
 import type { StepContext } from './types.js';
-import { ASK_REQUEST_KIND, ASK_USER, MAX_QUESTIONS_PER_RUN, parseAskRequest, questionsAnswered, type AskRequest } from './ask-user.js';
+import { ASK_REQUEST_KIND, ASK_USER, MAX_QUESTIONS_PER_RUN, countAskRequests, parseAskRequest, type AskRequest } from './ask-user.js';
 
 /**
  * The model step side of viper_ask_user (see ask-user.ts):
@@ -34,7 +34,7 @@ export function askDecision(context: StepContext, decision: ModelDecision): AskO
   const alone: ModelDecision = Object.freeze({ ...decision, calls: Object.freeze([call]) });
   const parsed = parseAskRequest(call.arguments);
   if (typeof parsed === 'string') return { kind: 'rejected', decision: alone, call, reason: `Invalid question: ${parsed}. Fix it or decide yourself.` };
-  if (questionsAnswered(context.state.history) >= MAX_QUESTIONS_PER_RUN) {
+  if ((context.input.resume?.askQuestions ?? 0) + countAskRequests(context.state.appended) >= MAX_QUESTIONS_PER_RUN) {
     return { kind: 'rejected', decision: alone, call,
       reason: `Question limit reached (${MAX_QUESTIONS_PER_RUN} per run). Decide with the most sensible option and say which one you chose.` };
   }

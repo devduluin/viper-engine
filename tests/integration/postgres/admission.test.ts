@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { ACCEPTED_GRACE_MS } from '../../../src/contracts/state/approval-state.js';
 import { parseId } from '../../../src/contracts/identity/ids.js';
 import type { ToolCallStatus } from '../../../src/contracts/state/tool-call-state.js';
 import { createDatabase } from './database.js';
@@ -97,7 +98,7 @@ test('rejected, superseded, expired and cancelled-run approvals are not consumab
     assert.equal(code(await consume()), 'invalid_transition');
   }
   const expired = await accepted('expired');
-  assert.equal(code(await expired.consume(expired.s, AT + 60_000)), 'approval_expired');
+  assert.equal(code(await expired.consume(expired.s, AT + 60_000 + ACCEPTED_GRACE_MS)), 'approval_expired');
   const cancelled = await accepted('cancelled-run');
   assert.ok((await cancelled.s.runs.requestCancellation(owner, cancelled.runId, AT, [])).ok);
   assert.equal(code(await cancelled.consume()), 'invalid_transition');

@@ -77,15 +77,16 @@ export class PostgresMessageStore implements MessageStore {
     });
   }
 
-  async read(scope: TrustedScope, id: ConversationId, afterPosition: number, limit: number) {
-    if (!Number.isSafeInteger(afterPosition) || afterPosition < 0) throw new RangeError('Invalid message cursor');
+  async read(scope: TrustedScope, id: ConversationId, position: number, limit: number, order?: 'desc') {
+    if (!Number.isSafeInteger(position) || position < 0) throw new RangeError('Invalid message cursor');
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000) throw new RangeError('Invalid message page size');
     return withSnapshot(this.pool, async tx => {
       const conversation = await tx.query(`SELECT revision FROM viper_engine.conversations
         WHERE id = $1 AND actor_id = $2 AND app_id = $3 AND tenant_key = $4`, [id, ...ownerColumns(scope)]);
       if (conversation.rows[0] === undefined) return stateConflict<{ revision: number; messages: readonly StoredMessage[] }>(NOT_FOUND);
+      const bounds = order === 'desc' ? 'position < $2 ORDER BY position DESC' : 'position > $2 ORDER BY position ASC';
       const result = await tx.query(`SELECT ${MESSAGE_COLUMNS} FROM viper_engine.messages
-        WHERE conversation_id = $1 AND position > $2 ORDER BY position LIMIT $3`, [id, afterPosition, limit]);
+        WHERE conversation_id = $1 AND ${bounds} LIMIT $3`, [id, position, limit]);
       return stateOk(Object.freeze({
         revision: integer(asRow(conversation.rows[0]), 'revision'), messages: Object.freeze(result.rows.map(storedMessage)),
       }));

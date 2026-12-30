@@ -5,6 +5,7 @@ import { http, request, newConversation, start, field, errorCode } from './http-
 import { driver } from './durable-fixtures.js';
 import { callsOf, decided, finalText } from '../../unit/runtime/harness.js';
 import { parseJsonObject } from '../../../src/contracts/messages/json.js';
+import { ASK_USER, MAX_QUESTIONS_PER_RUN } from '../../../src/agent/runtime/ask-user.js';
 
 test('HTTP clarification uses run revision and durable input dedup across wake, completion and new server', async () => {
   const db = await createDatabase(); const app = http(db.pool); let restarted: ReturnType<typeof http> | undefined;
@@ -127,4 +128,32 @@ test('HTTP structured question (viper_ask_user): request readable from the conve
     const final = await request(restarted, 'GET', `/api/v1/runs/${id}`, undefined, { status: 200, schema: 'RunSnapshot' });
     assert.equal(final['status'], 'completed');
   } finally { await app.close(); await restarted?.close(); await db.drop(); }
+});
+
+test('the Ask limit survives worker restarts and plain text replies, then resets for a new run', async () => {
+  const db = await createDatabase(); const app = http(db.pool);
+  try {
+    const conversation = await newConversation(app);
+    const id = field(await start(app, conversation), 'runId');
+    const ask = { question: 'Server mana?', allowFreeText: false,
+      options: [{ id: 'staging', label: 'Staging' }, { id: 'prod', label: 'Produksi' }] };
+    for (let n = 0; n < MAX_QUESTIONS_PER_RUN; n++) {
+      const worker = await driver(db.pool, [callsOf([`ask-${n}`, ASK_USER, ask])]);
+      await worker.driver.runOnce(`ask-worker-${n}`);
+      const snapshot = await request(app, 'GET', `/api/v1/runs/${id}`, undefined, { status: 200 });
+      assert.equal(snapshot['status'], 'waiting_for_input');
+      const body = (text: string) => ({ inputId: `input-${n}`, expectedRevision: snapshot['revision'], input: { content: [{ type: 'text', text }] } });
+      await request(app, 'POST', `/api/v1/runs/${id}/inputs`, body('1 tanpa restart'), { status: 400 });
+      await request(app, 'POST', `/api/v1/runs/${id}/inputs`, body('1'), { status: 202 });
+    }
+    const last = await driver(db.pool, [callsOf(['ask-over-limit', ASK_USER, ask]), finalText('Pilih staging.')]);
+    await last.driver.runOnce('ask-worker-last');
+    const final = await request(app, 'GET', `/api/v1/runs/${id}`, undefined, { status: 200 });
+    assert.equal(final['status'], 'completed');
+    const nextRun = await start(app, conversation, 'another-run');
+    const next = await driver(db.pool, [callsOf(['ask-on-new-run', ASK_USER, ask])]);
+    await next.driver.runOnce('ask-worker-new');
+    const nextSnapshot = await request(app, 'GET', `/api/v1/runs/${field(nextRun, 'runId')}`, undefined, { status: 200 });
+    assert.equal(nextSnapshot['status'], 'waiting_for_input');
+  } finally { await app.close(); await db.drop(); }
 });

@@ -1,6 +1,6 @@
 import type { FastifyRequest } from 'fastify';
 import type { HttpRoute } from './routes.js';
-import type { ApiCall } from '../../contracts/api/control.js';
+import type { ApiCall, ConversationHistoryMode } from '../../contracts/api/control.js';
 import { ApiFailure } from '../../contracts/api/failure.js';
 import { parseId } from '../../contracts/identity/ids.js';
 import { readJsonRecord } from '../../contracts/messages/json.js';
@@ -17,11 +17,26 @@ export function apiCall(request: FastifyRequest, route: HttpRoute, validator: Re
   const body = route.body === undefined ? {} : validator.request(route.body, request.body);
   const params = frameworkRecord(request.params); const query = frameworkRecord(request.query);
   const resource = route.resource === undefined ? undefined : resourceId(params[route.resource]);
-  const page = pagination(query, route.paged === true);
+  const page = route.operation === 'getConversation' ? conversationPagination(query) : pagination(query, route.paged === true);
   const key = route.operation === 'startRun' ? singleHeader(request, 'idempotency-key') : undefined;
   if (route.operation === 'startRun' && (key === undefined || !/^[!-~]{1,128}$/.test(key))) throw new ApiFailure('INVALID_REQUEST');
   return { operation: route.operation, body, ...page,
     ...(resource === undefined ? {} : { resourceId: resource }), ...(key === undefined ? {} : { key }) };
+}
+
+function conversationPagination(query: Record<string, unknown>) {
+  const history = historyMode(query);
+  return { ...pagination(query, true), ...(history === undefined ? {} : { history }) };
+}
+
+function historyMode(query: Record<string, unknown>): ConversationHistoryMode | undefined {
+  const mode = query['history'];
+  if (mode === undefined) return undefined;
+  delete query['history'];
+  if (mode !== 'recent' && mode !== 'before' && mode !== 'after' && mode !== 'status') throw new ApiFailure('INVALID_REQUEST');
+  if ((mode === 'before' || mode === 'after') !== (query['cursor'] !== undefined)) throw new ApiFailure('INVALID_REQUEST');
+  if (mode === 'status' && query['limit'] !== undefined) throw new ApiFailure('INVALID_REQUEST');
+  return mode;
 }
 
 /** Fastify's router/query objects use framework-owned prototypes, unlike JSON request bodies. */

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import { ACCEPTED_GRACE_MS } from '../../../src/contracts/state/approval-state.js';
 import { parseId } from '../../../src/contracts/identity/ids.js';
 import { parseArgumentsDigest } from '../../../src/contracts/state/approval-state.js';
 import { createDatabase } from './database.js';
@@ -107,7 +108,7 @@ test('expired approvals cannot be accepted or consumed', async () => {
   assert.equal(!late.ok && late.error.code, 'approval_expired');
   assert.ok((await s.approvals.decide(owner, approvalId, { to: 'accepted', expectedRevision: 1, at: AT + 5, events: [] })).ok);
   const consumed = await s.approvals.consumeForDispatch(owner, approvalId, {
-    binding, expectedRevision: 2, toolCallExpectedRevision: 1, at: AT + 10, events: [],
+    binding, expectedRevision: 2, toolCallExpectedRevision: 1, at: AT + 10 + ACCEPTED_GRACE_MS, events: [],
   });
   assert.equal(!consumed.ok && consumed.error.code, 'approval_expired');
 });

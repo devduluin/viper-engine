@@ -9,7 +9,7 @@ import { SqliteMessageStore } from '../adapters/persistence/sqlite/message-store
 import type { SqlitePool } from '../adapters/persistence/sqlite/pool.js';
 import { SqliteConversationStore, SqliteRunStore } from '../adapters/persistence/sqlite/run-store.js';
 import { SqlAgentRunStore } from '../adapters/persistence/postgres/agent-store.js';
-import { SQLITE_AGENTS } from '../adapters/persistence/sqlite/agent-store.js';
+import { sqliteAgents } from '../adapters/persistence/sqlite/agent-store.js';
 import type { ApiDatabase, ApiStores } from '../contracts/api/control.js';
 
 export function sqliteTransactionStores(tx: SqlQueryable, clock: () => number): ApiStores {
@@ -18,7 +18,7 @@ export function sqliteTransactionStores(tx: SqlQueryable, clock: () => number): 
     approvals: new SqliteApprovalStore(pool, clock), messages: new SqliteMessageStore(pool, clock),
     checkpoints: new SqliteCheckpointReader(pool, clock), idempotency: new SqliteIdempotencyStore(pool),
     control: new SqliteApiControl(tx, clock), connections: new SqliteMcpConnectionStore(pool),
-    agents: new SqlAgentRunStore(pool, SQLITE_AGENTS) };
+    agents: new SqlAgentRunStore(pool, sqliteAgents(clock)) };
 }
 
 export function sqliteApiDatabase(pool: SqlitePool, clock: () => number = Date.now): ApiDatabase {

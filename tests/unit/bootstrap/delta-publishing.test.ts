@@ -43,3 +43,22 @@ test('a throwing listener never breaks the run; non-streaming gateways pass thro
   const plain = fakeGateway(false, seen);
   assert.equal(withDeltaPublishing(plain, bus, { now: () => 1 }), plain);
 });
+
+test('large text_delta is chunked under 16384 chars without splitting surrogate pairs', async () => {
+  const bus = new DeltaBus();
+  const chunks: string[] = [];
+  bus.subscribe('run-1', frame => { if (frame.type === 'message.delta') chunks.push(frame.delta); });
+  const big = `${'a'.repeat(16_383)}\u{1F600}${'b'.repeat(20)}`;
+  const gw: ModelGateway = {
+    capabilities: { streaming: true } as ModelGateway['capabilities'],
+    generate: async (_req, options = {}) => {
+      await options.onEvent?.({ type: 'text_delta', modelCallId: request.modelCallId, text: big });
+      return result;
+    },
+  };
+  await withDeltaPublishing(gw, bus, { now: () => 1 }).generate(request);
+  assert.equal(chunks.length, 2);
+  assert.equal(chunks[0]?.length, 16_383);
+  assert.equal(chunks.join(''), big);
+  assert.doesNotMatch(chunks[0] ?? '', /[\uD800-\uDBFF]$/);
+});

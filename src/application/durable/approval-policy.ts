@@ -1,5 +1,5 @@
 import type { ToolCall } from '../../contracts/messages/message.js';
-import { APPROVAL_ARGUMENTS_DIGEST, parseArgumentsDigest } from '../../contracts/state/approval-state.js';
+import { APPROVAL_ARGUMENTS_DIGEST, isOpenApprovalExpired, parseArgumentsDigest } from '../../contracts/state/approval-state.js';
 import type { ToolCallRecord } from '../../contracts/state/records.js';
 import { mcpToolKey } from '../../contracts/mcp/identity.js';
 import { createFingerprint } from '../../shared/fingerprints/fingerprint.js';
@@ -34,13 +34,13 @@ export function policy(session: DurableSession, tool: RuntimeTool, call: ToolCal
 export function policyRejection(session: DurableSession, tool: RuntimeTool, call: ToolCall) {
   if (session.deps.policy.decide(tool, call) === 'reject') return session.deps.policy.rejection?.(tool, call);
   const expired = session.checkpoint.approvals.some(approval => approval.binding.toolCallId === call.id
-    && (approval.status === 'expired' || (['pending', 'accepted'].includes(approval.status) && approval.expiresAt <= session.deps.clock.now())));
+    && (approval.status === 'expired' || isOpenApprovalExpired(approval.status, approval.expiresAt, session.deps.clock.now())));
   if (expired) return { code: 'permission' as const, message: 'Approval expired before execution. A new proposal requires fresh user approval.' };
   return matchingRecord(session, tool, call) === undefined ? undefined : declined(session, tool, call);
 }
 function approvalDecision(session: DurableSession, call: ToolCall) {
   const approval = approvalFor(session, call);
-  if (approval !== undefined && approval.expiresAt <= session.deps.clock.now()) return 'reject';
+  if (approval !== undefined && isOpenApprovalExpired(approval.status, approval.expiresAt, session.deps.clock.now())) return 'reject';
   if (approval?.status === 'accepted') return 'execute';
   const previous = session.checkpoint.approvals.some(approval => approval.binding.toolCallId === call.id);
   return approval !== undefined || !previous ? 'requires_approval' : 'reject';

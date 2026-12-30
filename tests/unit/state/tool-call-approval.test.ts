@@ -1,3 +1,4 @@
+import { ACCEPTED_GRACE_MS } from '../../../src/contracts/state/approval-state.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseId } from '../../../src/contracts/identity/ids.js';
@@ -88,7 +89,8 @@ test('consumption is single use, unexpired and bound to the exact call', () => {
   assert.equal(second.ok ? undefined : second.error.code, 'invalid_transition');
   const pending = consume(approvalRecord());
   assert.equal(pending.ok ? undefined : pending.error.code, 'invalid_transition');
-  const expired = consume(accepted, binding(), T0 + 60_000);
+  assert.ok(consume(accepted, binding(), T0 + 60_000).ok, 'a decision made in time outlives the deadline for the grace');
+  const expired = consume(accepted, binding(), T0 + 60_000 + ACCEPTED_GRACE_MS);
   assert.equal(expired.ok ? undefined : expired.error.code, 'approval_expired');
 });
 

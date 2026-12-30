@@ -1,7 +1,6 @@
 import type { Message } from '../../contracts/messages/message.js';
 import { rejectAsk } from './ask-user-step.js';
 import type { ModelDecision } from '../../contracts/models/decision.js';
-import { executeCalls } from '../execution/execute-calls.js';
 import type { StepContext } from './model-step.js';
 import { requestDecision } from './model-step.js';
 import { finalAnswerStop } from './outcome.js';
@@ -15,6 +14,7 @@ import { discoverTools } from './discovery.js';
 import { runClientTools } from './client-tools.js';
 import { runMemoryTools } from './memory-tools.js';
 import { appendAgentReports, runAgentTools } from './agent-tools.js';
+import { executeBatchCalls } from './hybrid-tools.js';
 import { limitNotice, recoverModelFailure, settleRecovery, transientRetryWait, unavailableNotice } from './recovery.js';
 import { delay } from '../../shared/async/delay.js';
 
@@ -54,10 +54,11 @@ async function guardedStep(context: StepContext): Promise<RunStop | undefined> {
 }
 
 /** A limit ends the run with an explanation and a way to continue (see recovery.ts), not a bare failure. */
-async function withLimitNotice(context: StepContext, stop: RunStop): Promise<RunStop> {
+export async function withLimitNotice(context: StepContext, stop: RunStop): Promise<RunStop> {
   const notice = limitNotice(context, stop.reason);
   if (notice !== undefined) await appendRuntimeMessages(context, [notice]);
-  return stop;
+  const closingLimit = stop.reason === 'token_limit' || (stop.reason === 'step_limit' && context.budget.limits.reserveFinalStep);
+  return closingLimit && notice !== undefined ? { ...stop, status: 'partial' } : stop;
 }
 
 function preflight(context: StepContext): RunStop | undefined {
@@ -93,11 +94,26 @@ function preflightStop(context: StepContext, stop: RunStop): Promise<RunStop> | 
   return stop.status === 'failed' ? withLimitNotice(context, stop) : stop;
 }
 
+async function emitRecoveryChange(context: StepContext, before: StepContext['state']['recovery']) {
+  if (context.state.recovery === before) return;
+  await context.emit({ type: 'model_recovery_updated', ...(context.state.recovery === undefined ? {} : { recovery: context.state.recovery }) });
+}
+
 async function recovering(context: StepContext, step: Awaited<ReturnType<typeof requestDecision>>): Promise<boolean> {
-  if (step.kind === 'invalid') return recoverModelFailure(context.state, 'invalid');
-  if (step.kind !== 'failure') { settleRecovery(context.state); return false; }
+  const before = context.state.recovery;
+  if (step.kind === 'invalid') {
+    const retry = recoverModelFailure(context.state, 'invalid');
+    await emitRecoveryChange(context, before);
+    return retry;
+  }
+  if (step.kind !== 'failure') { settleRecovery(context.state); await emitRecoveryChange(context, before); return false; }
   const wait = transientRetryWait(context, step.failure);
-  if (wait === undefined) return recoverModelFailure(context.state, step.failure);
+  if (wait === undefined) {
+    const retry = recoverModelFailure(context.state, step.failure);
+    await emitRecoveryChange(context, before);
+    return retry;
+  }
+  await emitRecoveryChange(context, before);
   await delay(wait, { signal: context.control.signal }).catch(() => undefined); // Stop/deadline: preflight reports it
   return true;
 }
@@ -122,6 +138,7 @@ async function runStep(context: StepContext): Promise<RunStop | undefined> {
     case 'cancelled': return { status: 'cancelled', reason: 'cancelled' };
     case 'failure': return modelFailureStop(context, { status: 'failed', reason: 'model_failure', modelFailure: step.failure });
     case 'invalid': return { status: 'failed', reason: 'invalid_model_response' };
+    case 'budget_boundary': return undefined;
     case 'decision':
       await appendRuntimeMessages(context, [step.assistant], step.decision.kind);
       return handleRuntimeDecision(context, step.decision);
@@ -133,28 +150,14 @@ async function concludeAnswer(context: StepContext, decision: Exclude<ModelDecis
   interrupted: ReturnType<StepContext['control']['check']>): Promise<RunStop | undefined> {
   if (interrupted !== undefined) return guardedStop(interrupted, context.state.reports);
   if (await appendSteering(context)) return undefined; // answer the user's new message before concluding
-  if (decision.kind === 'final') return finalAnswerStop(context.state.reports);
+  if (decision.kind === 'final') return finalAnswerStop(context.state.reports, context.state.history.at(-1), context.state.history);
   return { status: 'waiting_for_input', reason: 'needs_input', question: decision.question };
 }
 
 export async function handleRuntimeDecision(context: StepContext, decision: ModelDecision, priorReports: readonly ToolCallReport[] = []): Promise<RunStop | undefined> {
   const interrupted = context.control.check();
   if (decision.kind !== 'tool_calls') return concludeAnswer(context, decision, interrupted);
-  const { input, deps } = context;
-  const result = await executeCalls(decision.calls, {
-    index: context.index, validator: deps.validator, policy: deps.policy, mcp: deps.mcp,
-    runId: input.runId, emit: context.emit, nextMessageId: () => deps.ids.next('message'),
-    control: context.control, budget: context.budget,
-    ...(deps.beforeToolInvoke === undefined ? {} : { beforeInvoke: deps.beforeToolInvoke }),
-  });
-  context.state.reports.push(...result.reports);
-  await appendRuntimeMessages(context, result.messages);
-  if (result.stopped !== undefined) return guardedStop(result.stopped, context.state.reports);
-  if (result.awaitingApproval) return { status: 'waiting_for_approval', reason: 'approval_required' };
-  if (result.cancelled) return { status: 'cancelled', reason: 'cancelled' };
-  context.budget.correction([...priorReports, ...result.reports]);
-  await context.emit({ type: 'batch_finished' });
-  return undefined;
+  return executeBatchCalls(context, decision.calls, priorReports, (c, m) => appendRuntimeMessages(c, m));
 }
 
 type Step = Awaited<ReturnType<typeof requestDecision>>;
@@ -165,9 +168,8 @@ const isAuxiliary = (step: Step): step is AuxiliaryStep => AUXILIARY.has(step.ki
 /** Steps answered outside MCP dispatch; only a sub-agent wait can stop the run (it parks). */
 async function auxiliaryStep(context: StepContext, step: AuxiliaryStep): Promise<RunStop | undefined> {
   if (step.kind === 'agents') return runAgentTools(context, step.assistant, step.calls);
-  if (step.kind === 'memory') await runMemoryTools(context, step.assistant, step.calls);
-  else if (step.kind === 'discovery') await discoverTools(context, step.assistant, step.call);
-  else if (step.kind === 'ask_rejected') await rejectAsk(context, step.assistant, step.call, step.reason);
-  else await runClientTools(context, step.assistant, step.calls);
-  return undefined;
+  if (step.kind === 'memory') return runMemoryTools(context, step.assistant, step.calls);
+  if (step.kind === 'discovery') { await discoverTools(context, step.assistant, step.call); return undefined; }
+  if (step.kind === 'ask_rejected') { await rejectAsk(context, step.assistant, step.call, step.reason); return undefined; }
+  return runClientTools(context, step.assistant, step.calls);
 }

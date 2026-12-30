@@ -1,15 +1,22 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { performance } from 'node:perf_hooks';
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 import type { SqlConnection, SqlPool, SqlQueryable, SqlResult } from '../postgres/sql-client.js';
 import type { Migration, MigrationReport } from '../postgres/migrate.js';
+import { captureStack, createQueryProfile } from './query-profile.js';
+import type { QueryProfile } from './query-profile.js';
 import { recordedMigrations, verifyMigrationSchema } from './schema-ledger.js';
+import { sliceMsFromEnv, TimeSlicer } from './time-slice.js';
 import type { SqliteSchema } from './schema-ledger.js';
 
 export interface SqliteFiles {
   readonly engine: string;
   readonly pro?: string;
 }
+
+/** Host environment holding the optional VIPER_SQLITE_SLICE_MS and VIPER_SQL_PROFILE settings; the pool never reads process.env itself. */
+export type SqliteTuningEnv = Readonly<Record<string, string | undefined>>;
 
 /** One SQLite connection with exclusive checkout, including reads outside transactions. */
 export class SqlitePool implements SqlPool {
@@ -18,8 +25,12 @@ export class SqlitePool implements SqlPool {
   private readonly context = new AsyncLocalStorage<object>();
   private tail = Promise.resolve();
   private closing: Promise<void> | undefined;
+  private readonly profile: QueryProfile | undefined;
+  private readonly slicer: TimeSlicer;
 
-  constructor(files: SqliteFiles) {
+  constructor(files: SqliteFiles, env: SqliteTuningEnv = {}) {
+    this.profile = createQueryProfile(env);
+    this.slicer = new TimeSlicer(sliceMsFromEnv(env));
     this.db = new DatabaseSync(':memory:');
     try {
       this.db.function('unicode_lower', { deterministic: true }, value => typeof value === 'string' ? value.toLowerCase() : null);
@@ -46,6 +57,8 @@ export class SqlitePool implements SqlPool {
     let active = true;
     return {
       query: async (text, values = []) => {
+        if (!active) throw new Error('SQLite connection has been released');
+        await this.slicer.yieldIfSliceExceeded();
         if (!active) throw new Error('SQLite connection has been released');
         return this.execute(text, values);
       },
@@ -153,7 +166,7 @@ export class SqlitePool implements SqlPool {
 
   async end(): Promise<void> {
     this.checkContext();
-    this.closing ??= this.tail.then(() => this.db.close());
+    this.closing ??= this.tail.then(() => { this.profile?.report(); this.profile?.stop(); this.db.close(); });
     await this.closing;
   }
 
@@ -172,6 +185,15 @@ export class SqlitePool implements SqlPool {
   }
 
   private execute(text: string, values: unknown[]): SqlResult {
+    if (this.profile === undefined) return this.run(text, values);
+    const stack = captureStack();
+    const startedAt = performance.now();
+    const result = this.run(text, values);
+    this.profile.record(text, startedAt, result.rowCount ?? 0, stack);
+    return result;
+  }
+
+  private run(text: string, values: unknown[]): SqlResult {
     const statement = this.db.prepare(text);
     if (statement.sourceSQL.trim() !== text.trim()) throw new Error('Expected exactly one SQLite statement');
     const parameters = values.map(sqlValue);

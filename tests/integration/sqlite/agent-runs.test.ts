@@ -40,7 +40,7 @@ test('upgrading SQLite from v3 rebuilds runs without losing rows, events or fore
   await run(pool, 'run-old', 'completed');
   await pool.query(`INSERT INTO viper_engine.run_events (run_id, sequence, event_id, actor_id, app_id, tenant_key, conversation_id,
     type, occurred_at_ms, payload) VALUES ('run-old', 1, 'evt-1', ?, ?, ?, 'conv-1', 'run.queued', 1, '{}')`, OWNER);
-  assert.deepEqual(await migrateSqlitePrototype(pool), { applied: [4, 5, 6], current: 6 });
+  assert.deepEqual(await migrateSqlitePrototype(pool), { applied: [4, 5, 6, 7], current: 7 });
   assert.equal((await sqliteSchemaStatus(pool)).ready, true);
   const old = (await pool.query(`SELECT status, depth, parent_run_id FROM viper_engine.runs WHERE id = 'run-old'`)).rows[0];
   assert.deepEqual({ ...old as object }, { status: 'completed', depth: 0, parent_run_id: null });

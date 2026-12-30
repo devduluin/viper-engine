@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { harness, run, callsOf, finalText, StubMcp, success } from './harness.js';
 import { parseMessage } from '../../../src/contracts/messages/parse-message.js';
-import { ASK_ANSWER_KIND, ASK_REQUEST_KIND, ASK_USER, MAX_QUESTIONS_PER_RUN, answerProblem, parseAskRequest } from '../../../src/agent/runtime/ask-user.js';
+import { ASK_ANSWER_KIND, ASK_REQUEST_KIND, ASK_USER, MAX_QUESTIONS_PER_RUN, answerProblem, countAskRequests, parseAskRequest } from '../../../src/agent/runtime/ask-user.js';
+import { createLoopContext } from '../../../src/agent/runtime/context.js';
+import { appendRuntimeMessages, driveAgentLoop } from '../../../src/agent/runtime/run-loop.js';
 
 const question = { question: 'Server mana yang diaudit?', header: 'Target', options: [
   { id: 'staging', label: 'Staging', description: 'Aman untuk diuji', recommended: true }, { id: 'prod', label: 'Produksi' }] };
@@ -40,16 +42,20 @@ test('an invalid question is answered with an error and the run continues instea
 });
 
 test('more than the per-run question budget is refused; the model decides itself', async () => {
-  const answer = (n: number) => parseMessage({ id: `ans-${n}`, role: 'user', content: [{ type: 'text', text: 'staging' },
-    { type: 'json', data: { kind: ASK_ANSWER_KIND, selected: ['staging'] } }] });
-  const prompt = parseMessage({ id: 'prompt', role: 'user', content: [{ type: 'text', text: 'audit' }] });
-  const mcp = new StubMcp(() => success({}));
-  const h = harness([callsOf(['ask-4', ASK_USER, question]), finalText('Lanjut dengan staging.')], mcp);
-  const history = { ...h.input.history, messages: [...h.input.history.messages, prompt,
-    ...Array.from({ length: MAX_QUESTIONS_PER_RUN }, (_, n) => answer(n))] };
-  const result = await run({ ...h, input: { ...h.input, history } });
-  assert.equal(result.status, 'completed');
-  assert.match(JSON.stringify(result.messages), /Question limit reached/);
+  const calls = Array.from({ length: MAX_QUESTIONS_PER_RUN + 1 }, (_, n) => callsOf([`ask-${n}`, ASK_USER, question]));
+  const h = harness([...calls, finalText('Lanjut dengan staging.')], new StubMcp(() => success({})));
+  const old = parseMessage({ id: 'old-question', role: 'assistant', content: [{ type: 'json', data: { kind: ASK_REQUEST_KIND, ...question } }] });
+  const context = createLoopContext({ ...h.input, history: { ...h.input.history, messages: [...h.input.history.messages, old] } }, h.deps);
+  try {
+    for (let n = 0; n < MAX_QUESTIONS_PER_RUN; n++) {
+      assert.equal((await driveAgentLoop(context)).status, 'waiting_for_input');
+      await appendRuntimeMessages(context, [parseMessage({ id: `ans-${n}`, role: 'user', content: [{ type: 'text', text: 'staging' }] })]);
+    }
+    const result = await driveAgentLoop(context);
+    assert.equal(result.status, 'completed');
+    assert.match(JSON.stringify(result.messages), /Question limit reached/);
+    assert.equal(countAskRequests(context.state.history, result.messages.map(message => message.id)), MAX_QUESTIONS_PER_RUN);
+  } finally { context.control.close(); }
 });
 
 test('askUser=false does not offer the tool (sub-agent runs)', async () => {
@@ -72,7 +78,10 @@ test('request and answer validation', () => {
   assert.match(String(answerProblem(request, reply({ selected: [] }))), /choose an option/);
   const strict = parseAskRequest({ ...question, allowFreeText: false });
   assert.ok(typeof strict !== 'string');
-  assert.equal(answerProblem(strict, reply(undefined, '1')), undefined, 'a plain typed reply is always accepted (text channels)');
+  assert.equal(answerProblem(strict, reply(undefined, '1')), undefined, 'text-only channels can choose by number');
+  assert.equal(answerProblem(strict, reply(undefined, 'Produksi')), undefined, 'text-only channels can choose by exact label');
+  assert.match(String(answerProblem(strict, reply(undefined, '1,2'))), /only one/);
+  assert.match(String(answerProblem(strict, reply(undefined, '1 tanpa restart'))), /without free text/);
   assert.match(String(answerProblem(strict, reply({ selected: [], freeText: 'lainnya' }))), /not allowed/);
 });
 

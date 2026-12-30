@@ -18,8 +18,6 @@ export interface ModelToolDefinition {
   readonly name: string;
   readonly description?: string;
   readonly inputSchema: JsonObject;
-  /** Loaded during the run by tool search or a direct call; adapters may keep it out of the cached prefix. */
-  readonly onDemand?: true;
 }
 
 export interface ModelRequest {
@@ -31,6 +29,8 @@ export interface ModelRequest {
   readonly model: string;
   readonly messages: readonly Message[];
   readonly tools: readonly ModelToolDefinition[];
+  /** Number of leading tools (search + pinned) that remain constant when discovery adds active tools. */
+  readonly stableToolCount?: number;
   readonly maxOutputTokens: number;
   readonly deadlineAt?: number;
   readonly responseSchema?: JsonObject;
@@ -46,6 +46,12 @@ export interface ModelFailure {
   readonly retryable: boolean;
   /** Safe provider metadata (HTTP status, error type, request id); never provider error text. */
   readonly diagnostic?: string;
+  /**
+   * Set only when the gateway is certain the provider produced no output and billed nothing (the request was rejected
+   * or never reached it, before the first stream byte). The run budget then returns the reservation instead of
+   * keeping it as a conservative charge. Absent means unknown: the reservation stays charged.
+   */
+  readonly unbilled?: true;
 }
 
 export type ModelResult =
@@ -54,6 +60,7 @@ export type ModelResult =
 
 export type ModelStreamEvent =
   | { readonly type: 'text_delta'; readonly modelCallId: ModelCallId; readonly text: string }
+  | { readonly type: 'reasoning_delta'; readonly modelCallId: ModelCallId }
   | { readonly type: 'tool_call_delta'; readonly modelCallId: ModelCallId; readonly toolCallId: ToolCallId; readonly argumentsDelta: string }
   | { readonly type: 'usage'; readonly modelCallId: ModelCallId; readonly usage: ModelUsage };
 
@@ -65,5 +72,11 @@ export interface ModelCallOptions {
 
 export interface ModelGateway {
   readonly capabilities: ModelCapabilities;
+  /**
+   * Trusted host projection, reapplied to every fit candidate before the context budget is estimated and reserved.
+   * Preserve message order, identities and calls. The candidate request is provided so the projection can budget
+   * host-injected context (run context, guidance, recall hints) instead of adding it after the reservation.
+   */
+  readonly projectObservations?: (messages: readonly Message[], request: ModelRequest) => readonly Message[];
   generate(request: ModelRequest, options?: ModelCallOptions): Promise<ModelResult>;
 }

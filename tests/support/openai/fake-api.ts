@@ -4,8 +4,11 @@ import type { OpenAIRequestSettings } from '../../../src/adapters/models/openai/
 import { TestClock } from '../agent/identity.js';
 
 export interface FakeChatTurn {
+  readonly reasoning?: readonly string[];
   readonly text?: readonly string[];
-  readonly toolCalls?: readonly { readonly id: string; readonly name: string; readonly argumentFragments: readonly string[] }[];
+  readonly toolCalls?: readonly {
+    readonly id: string; readonly name: string; readonly argumentFragments: readonly string[]; readonly emptyContinuationIds?: boolean;
+  }[];
   readonly refusal?: string;
   readonly finishReason?: 'stop' | 'length' | 'tool_calls' | 'content_filter';
   readonly usage?: { readonly prompt: number; readonly completion: number; readonly cached?: number };
@@ -23,7 +26,9 @@ function chunk(delta: object, finish: string | null = null): string {
 function toolChunks(turn: FakeChatTurn): string[] {
   return (turn.toolCalls ?? []).flatMap((call, index) => [
     chunk({ tool_calls: [{ index, id: call.id, type: 'function', function: { name: call.name, arguments: '' } }] }),
-    ...call.argumentFragments.map(fragment => chunk({ tool_calls: [{ index, function: { arguments: fragment } }] })),
+    ...call.argumentFragments.map(fragment => chunk({
+      tool_calls: [{ index, ...(call.emptyContinuationIds ? { id: '' } : {}), function: { ...(call.emptyContinuationIds ? { name: '' } : {}), arguments: fragment } }],
+    })),
   ]);
 }
 
@@ -33,6 +38,7 @@ export function chatStreamBody(turn: FakeChatTurn): string {
   const finish = turn.finishReason ?? ((turn.toolCalls?.length ?? 0) > 0 ? 'tool_calls' : 'stop');
   return [
     chunk({ role: 'assistant', content: '' }),
+    ...(turn.reasoning ?? []).map(reasoning_content => chunk({ reasoning_content })),
     ...(turn.text ?? []).map(text => chunk({ content: text })),
     ...(turn.refusal === undefined ? [] : [chunk({ refusal: turn.refusal })]),
     ...toolChunks(turn),

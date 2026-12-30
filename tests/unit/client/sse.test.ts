@@ -64,6 +64,14 @@ test('ephemeral deltas never acknowledge a durable cursor or inherit the prior f
   await assert.rejects(async () => {
     for await (const _ of client(async () => sse(`id: unsafe\nevent: message.delta\ndata: ${JSON.stringify(delta)}\n\n`)).events('run-1')) { /* drain */ }
   }, failure('INVALID_RESPONSE'));
+
+  const req = { schemaVersion: 1, type: 'client_tool.request', conversationId: 'conversation-1', runId: 'run-1',
+    toolCallId: 'p1', name: 'read_page', arguments: {}, expiresAt: 5000 };
+  const withReq = [];
+  for await (const item of client(async () => sse(`${frame()}event: client_tool.request\ndata: ${JSON.stringify(req)}\n\n${frame(2)}`)).events('run-1')) {
+    withReq.push(item.cursor);
+  }
+  assert.deepEqual(withReq, ['cursor_1', 'cursor_2']);
 });
 
 test('aborting a pending stream closes its reader and never invokes the run cancel API', async () => {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { assertMessageHistory } from '../../../src/contracts/messages/history.js';
-import { callsOf, finalText, harness, run, StubMcp } from './harness.js';
+import { callsOf, finalText, harness, run, StubMcp, success } from './harness.js';
 
 function memory() {
   const queries: string[] = [];
@@ -42,15 +42,22 @@ test('behavior proposals are review cards only and never write or retrieve notes
   assert.match(JSON.stringify(result.messages), /"saved":false/);
 });
 
-test('memory rejects injected authority fields, malformed proposals, mixed tools and calls when disabled', async () => {
+test('memory rejects injected authority fields, malformed proposals, and calls when disabled; allows mixed MCP steps', async () => {
   const service = memory();
   for (const [name, args] of [['viper_memory_search', { query: 'xx', actorId: 'foreign' }],
     ['viper_memory_suggest', { text: 'x'.repeat(1025), reason: 'test' }]] as const) {
-    const h = harness([callsOf(['m1', name, args], ['m2', 'lookup']), finalText('ok')], noMcp(), { deps: service });
+    const h = harness([callsOf(['m1', name, args]), finalText('ok')], noMcp(), { deps: service });
     const result = await run(h);
-    assert.deepEqual(result.messages.filter(message => message.role === 'tool').map(message => message.outcome), ['error', 'error']);
+    assert.deepEqual(result.messages.filter(message => message.role === 'tool').map(message => message.outcome), ['error']);
   }
   assert.deepEqual(service.queries, []);
   const h = harness([callsOf(['m1', 'viper_memory_search', { query: 'xx' }]), finalText('ok')], noMcp());
   const result = await run(h); assert.ok(result.messages.some(message => message.role === 'tool' && message.outcome === 'error'));
+
+  const mcp = new StubMcp(request => success({ ok: request.tool.name }));
+  const mixed = harness([callsOf(['m1', 'viper_memory_search', { query: 'laporan' }], ['m2', 'lookup', { id: 'a' }]), finalText('ok')], mcp, { deps: service });
+  const mixedResult = await run(mixed);
+  assert.equal(mixedResult.status, 'completed');
+  assert.deepEqual(mcp.calls.map(call => call.toolCallId), ['m2']);
+  assert.deepEqual(mixedResult.messages.filter(message => message.role === 'tool').map(message => message.outcome), ['success', 'success']);
 });

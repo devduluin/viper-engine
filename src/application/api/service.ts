@@ -14,6 +14,8 @@ import { titleConversation } from './conversation-title.js';
 import { forkConversation } from './conversation-fork.js';
 import { submitClientResult } from './client-results.js';
 
+const QUEUES_RUN: ReadonlySet<string> = new Set(['startRun', 'submitInput', 'steerRun', 'decideApproval']);
+
 export class EngineApi implements ApiHandler {
   constructor(private readonly options: ApiOptions) {}
 
@@ -31,7 +33,9 @@ export class EngineApi implements ApiHandler {
       cancelRun: () => cancelRun(scope, call, this.options), decideApproval: () => decideApproval(scope, call, this.options),
       createConnection: () => createConnection(scope, call, this.options), listConnections: () => listConnections(scope, call, this.options),
       disconnectConnection: () => disconnectConnection(scope, call, this.options), getCapabilities: async () => this.capabilities() };
-    return handlers[call.operation]();
+    const response = await handlers[call.operation]();
+    if (QUEUES_RUN.has(call.operation)) this.options.onRunQueued?.();
+    return response;
   }
 
   private async createConversation(scope: TrustedScope, call: ApiCall) {

@@ -7,6 +7,7 @@ import { callsOf, finalText } from '../../unit/runtime/harness.js';
 import { sseClient } from '../../support/sse/client.js';
 import { parseFrames } from '../../support/sse/frames.js';
 import { parseJsonObject } from '../../../src/contracts/messages/json.js';
+import { processDeltas } from '../../../src/application/streaming/delta-bus.js';
 
 test('live SSE observes committed approval pause, immediate accept succeeds and replay preserves original pending view', async () => {
   const db = await createDatabase(); const app = http(db.pool, { stream: { pollMs: 20, heartbeatMs: 50 } });
@@ -60,4 +61,50 @@ test('HTTP close terminates active SSE promptly and leaves run and database unto
     const row = (await db.pool.query('SELECT status, cancel_requested_at FROM viper_engine.runs WHERE id = $1', [id])).rows[0];
     assert.equal(row.status, 'queued'); assert.equal(row.cancel_requested_at, null); assert.equal((await db.pool.query('SELECT 1')).rowCount, 1);
   } finally { await client?.close(); await app.close(); await db.drop(); }
+});
+
+async function nextNonComment(client: Awaited<ReturnType<typeof sseClient>>) {
+  let frame = await client.nextRaw();
+  while (frame?.startsWith(':')) frame = await client.nextRaw();
+  return frame;
+}
+
+async function terminalEvent(client: Awaited<ReturnType<typeof sseClient>>) {
+  let frame = await client.next();
+  while (frame && frame.event['type'] !== 'run.completed') frame = await client.next();
+  return frame?.event['type'];
+}
+
+test('live run progress is opt-in, scoped, and never replayed as a durable event', async () => {
+  const db = await createDatabase();
+  const app = http(db.pool, { stream: { pollMs: 20, heartbeatMs: 40 } });
+  let opted: Awaited<ReturnType<typeof sseClient>> | undefined;
+  let legacy: Awaited<ReturnType<typeof sseClient>> | undefined;
+  try {
+    const conversationId = await newConversation(app);
+    const runId = field(await start(app, conversationId), 'runId');
+    const path = `/api/v1/runs/${runId}/events`;
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+    opted = await sseClient(origin + path, { 'X-Viper-Run-Progress': '1' });
+    legacy = await sseClient(origin + path);
+    const first = await opted.next();
+    assert.ok(first?.cursor);
+    assert.deepEqual((await legacy.next())?.event, first.event);
+    const forbidden = await app.inject({ method: 'GET', url: path, headers: { authorization: 'Bearer other', 'x-viper-run-progress': '1' } });
+    assert.equal(forbidden.statusCode, 404);
+    processDeltas.publish({ schemaVersion: 1, type: 'run.progress', conversationId, runId,
+      stepId: 'step-test', modelCallId: 'model-test', occurredAt: Date.now(), phase: 'tool_call' });
+    const frame = await nextNonComment(opted);
+    assert.match(frame ?? '', /^event: run\.progress\ndata: /);
+    assert.doesNotMatch(frame ?? '', /^id:/m);
+    const h = await driver(db.pool, [finalText('Answer')]);
+    await h.driver.runOnce('sse-progress');
+    assert.equal(await terminalEvent(legacy), 'run.completed');
+    const replay = await app.inject({ method: 'GET', url: path, headers: {
+      authorization: 'Bearer owner', 'last-event-id': first.cursor, 'x-viper-run-progress': '1',
+    } });
+    assert.equal(replay.statusCode, 200);
+    assert.doesNotMatch(replay.body, /event: run\.progress/);
+    assert.equal(parseFrames(replay.body).at(-1)?.event['type'], 'run.completed');
+  } finally { await opted?.close(); await legacy?.close(); await app.close(); await db.drop(); }
 });

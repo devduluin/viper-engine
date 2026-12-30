@@ -16,7 +16,8 @@ export class SignedApiCursors implements ApiCursorPort {
   }
 
   issue(scope: TrustedScope, kind: Kind, resource: string, position: string): string {
-    const data = JSON.stringify({ v: 1, kind, resource, position, owner: this.owner(scope), expires: this.clock.now() + this.ttlMs });
+    const expires = kind === 'history' ? null : this.clock.now() + this.ttlMs;
+    const data = JSON.stringify({ v: 1, kind, resource, position, owner: this.owner(scope), expires });
     const token = Buffer.from(JSON.stringify({ data, mac: this.mac(data).toString('base64url') })).toString('base64url');
     if (token.length > 2048) throw new Error('Cursor exceeds wire limit');
     return token;
@@ -39,10 +40,16 @@ export class SignedApiCursors implements ApiCursorPort {
   private payload(scope: TrustedScope, kind: Kind, resource: string, data: string): string {
     const p = parseJsonObject(JSON.parse(data));
     if (p['v'] !== 1 || p['kind'] !== kind || p['resource'] !== resource || p['owner'] !== this.owner(scope)
-      || typeof p['position'] !== 'string' || typeof p['expires'] !== 'number') throw new Error('Invalid cursor binding');
-    if (p['expires'] <= this.clock.now()) throw new ApiFailure(kind === 'event' ? 'EVENT_CURSOR_EXPIRED' : 'INVALID_CURSOR',
-      kind === 'event' ? { runId: resource, action: 'fetch_snapshot' } : undefined);
+      || typeof p['position'] !== 'string') throw new Error('Invalid cursor binding');
+    this.checkExpiry(kind, resource, p['expires']);
     return p['position'];
+  }
+
+  private checkExpiry(kind: Kind, resource: string, expires: unknown): void {
+    if (kind === 'history' && expires === null) return; // Append-only positions stay valid for an open tab.
+    if (typeof expires !== 'number') throw new Error('Invalid cursor expiry');
+    if (expires <= this.clock.now()) throw new ApiFailure(kind === 'event' ? 'EVENT_CURSOR_EXPIRED' : 'INVALID_CURSOR',
+      kind === 'event' ? { runId: resource, action: 'fetch_snapshot' } : undefined);
   }
 
   private owner(scope: TrustedScope): string {

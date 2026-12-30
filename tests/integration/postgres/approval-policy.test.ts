@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { PostgresMcpConnectionStore } from '../../../src/adapters/persistence/postgres/mcp-connection-store.js';
+import { ACCEPTED_GRACE_MS } from '../../../src/contracts/state/approval-state.js';
 import { parseId } from '../../../src/contracts/identity/ids.js';
 import { APPROVAL_ARGUMENTS_DIGEST, parseArgumentsDigest } from '../../../src/contracts/state/approval-state.js';
 import { createFingerprint } from '../../../src/shared/fingerprints/fingerprint.js';
@@ -83,17 +84,22 @@ test('the expiry sweeper expires only due live proposals, and expired ones canno
   const due = await pending('due', AT + 10);
   const accepted = await pending('due-accepted', AT + 20);
   assert.ok((await accepted.s.approvals.decide(owner, accepted.approvalId, { to: 'accepted', expectedRevision: 1, at: AT, events: [] })).ok);
-  const later = await pending('later', AT + 1_000_000);
-  const expired = await due.s.approvals.expireDue(AT + 20, 100);
-  assert.ok(expired >= 2);
+  const cutoff = AT + 20 + ACCEPTED_GRACE_MS;
+  const later = await pending('later', cutoff + 1_000_000);
+  // Past its decision deadline an accepted approval stays dispatchable until the grace ends.
+  assert.ok(await due.s.approvals.expireDue(AT + 20, 100) >= 1);
+  const waiting = await due.s.approvals.get(owner, accepted.approvalId);
+  assert.ok(waiting.ok && waiting.value.status === 'accepted');
+  const expired = await due.s.approvals.expireDue(cutoff, 100);
+  assert.ok(expired >= 1);
   for (const [id, status] of [[due.approvalId, 'expired'], [accepted.approvalId, 'expired'], [later.approvalId, 'pending']] as const) {
     const record = await due.s.approvals.get(owner, id);
     assert.ok(record.ok && record.value.status === status, id);
   }
   const consume = await accepted.s.approvals.consumeForDispatch(owner, accepted.approvalId, {
-    binding: accepted.binding, expectedRevision: 3, toolCallExpectedRevision: 2, at: AT + 21, events: [],
+    binding: accepted.binding, expectedRevision: 3, toolCallExpectedRevision: 2, at: cutoff + 1, events: [],
   });
   assert.equal(code(consume), 'invalid_transition');
-  assert.equal(await due.s.approvals.expireDue(AT + 20, 100), 0);
+  assert.equal(await due.s.approvals.expireDue(cutoff, 100), 0);
   await assert.rejects(due.s.approvals.expireDue(AT, 0), RangeError);
 });

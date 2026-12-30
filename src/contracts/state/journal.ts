@@ -7,6 +7,7 @@ import type { ExecutionLedger } from './execution-records.js';
 import type { LeaseToken } from './leases.js';
 import type { ApprovalStore, ToolCallLedger, RunStore } from './ports.js';
 import type { StateResult } from './result.js';
+import type { TaskTokenCommit, TaskTokenUsage } from './task-tokens.js';
 
 export type JournalCommand =
   | { readonly kind: 'messages'; readonly input: MessageAppend }
@@ -26,9 +27,11 @@ export type JournalCommand =
 
 /** Atomic execution boundary: state/budgets, ledger, messages and events all commit or none do. */
 export interface RunJournal {
+  taskTokens?(scope: TrustedScope, runId: RunId): Promise<TaskTokenUsage | undefined>;
   commit(scope: TrustedScope, runId: RunId, input: {
     readonly lease: LeaseToken; readonly at: number; readonly expectedRevision: number;
     /** Versioned application-owned snapshot, never accepted from client JSON. */
     readonly state: JsonObject; readonly commands: readonly JournalCommand[];
+    readonly taskTokens?: TaskTokenCommit;
   }): Promise<StateResult<RunCheckpoint>>;
 }

@@ -6,6 +6,10 @@ import type { ModelCallOptions, ModelCapabilities, ModelRequest } from './gatewa
 
 function assertTools(request: ModelRequest, capabilities: ModelCapabilities): void {
   if (request.tools.length > 0 && !capabilities.toolCalling) throw new Error('Model does not support tools');
+  const stable = request.stableToolCount;
+  if (stable !== undefined && (!Number.isSafeInteger(stable) || stable < 0 || stable > request.tools.length)) {
+    throw new Error('Invalid stable tool count');
+  }
   const names = new Set<string>();
   for (const tool of request.tools) {
     if (tool.name.trim().length === 0 || names.has(tool.name)) throw new Error('Model tool aliases must be nonempty and unique');

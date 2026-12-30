@@ -63,13 +63,20 @@ function messageOutcome(status: ReturnType<typeof recordedStatus>) {
 export async function recover(session: DurableSession): Promise<'unknown' | undefined> {
   if (session.state.modelPending && session.state.modelCallId !== undefined) {
     session.state.modelPending = false;
+    delete session.state.taskClosing;
     await session.commit([{ kind: 'model_finish', input: { runId: session.claim.runId, modelCallId: session.state.modelCallId,
       at: session.deps.clock.now(), outcome: 'failed', failureCode: 'unknown',
       usage: { source: 'unavailable', inputTokens: null, outputTokens: null, totalTokens: null } } }]);
   }
-  if (session.checkpoint.toolCalls.some(row => row.status === 'dispatching' || row.status === 'unknown')) {
+  // An `unknown` call whose result message is stored was already reported to the model, which went on from there. Stopping
+  // on it again would end the run without an answer at the next delivery (approval, yield) after any tool timeout.
+  const unanswered = new Set<string>(pendingFor(session).map(call => call.id));
+  const lost = session.checkpoint.toolCalls.filter(row => row.status === 'dispatching' || (row.status === 'unknown' && unanswered.has(row.id)));
+  if (lost.length > 0) {
+    for (const row of lost) session.context?.budget.recordUnknown(row.id); // the same call stays blocked for this run
     await session.commit(settlePending(session, false));
-    return 'unknown';
+    const proceed = lost.every(row => session.deps.continueAfterUnknown?.(row.tool, session.call(row.id).arguments) === true);
+    return proceed ? undefined : 'unknown';
   }
   const closed = pendingFor(session).filter(call => session.checkpoint.toolCalls.some(row => row.id === call.id
     && ['succeeded', 'failed', 'rejected', 'cancelled'].includes(row.status)));

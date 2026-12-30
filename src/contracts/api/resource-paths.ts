@@ -1,4 +1,4 @@
-import { jsonBody, operation, pageParameters, pathId } from './operations.js';
+import { jsonBody, operation, pageParameters, parameter, pathId } from './operations.js';
 
 export const RESOURCE_PATHS = {
   '/api/v1/capabilities': { get: operation('getCapabilities', 'Read features and configured bounds', 'Capabilities') },
@@ -12,7 +12,10 @@ export const RESOURCE_PATHS = {
   },
   '/api/v1/conversations/{conversationId}': {
     get: { ...operation('getConversation', 'Read a bounded public message page', 'ConversationSnapshot'),
-      parameters: [pathId('conversationId'), ...pageParameters],
+      parameters: [pathId('conversationId'), ...pageParameters, parameter('history', 'query', {
+        enum: ['recent', 'before', 'after', 'status'],
+        description: 'Recent and before return chronological pages. After returns appended messages. Status reads metadata only.',
+      })],
     },
   },
   '/api/v1/conversations/{conversationId}/title': {

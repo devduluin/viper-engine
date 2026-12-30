@@ -72,15 +72,16 @@ export class SqliteApiControl extends SqliteApiConnections implements ApiControl
   }
 
   async getActiveRun(id: ConversationId) {
-    const result = await this.db.query(`SELECT r.id, r.status, r.revision, (SELECT m.id FROM viper_engine.messages m
-      WHERE m.conversation_id = r.conversation_id AND m.run_id = r.id ORDER BY m.position LIMIT 1) AS first_message_id
-      FROM viper_engine.runs r WHERE r.conversation_id = ? AND ${ACTIVE}
+    const result = await this.db.query(`SELECT r.id, r.status, r.revision, m.id AS first_message_id, m.position AS first_message_position
+      FROM viper_engine.runs r LEFT JOIN viper_engine.messages m ON m.conversation_id = r.conversation_id AND m.position = (
+        SELECT min(position) FROM viper_engine.messages WHERE conversation_id = r.conversation_id AND run_id = r.id
+      ) WHERE r.conversation_id = ? AND ${ACTIVE}
       ORDER BY r.created_at_ms DESC, r.id DESC LIMIT 1`, [id]);
     if (result.rows[0] === undefined) return undefined;
     const row = asRow(result.rows[0]);
     const first = row['first_message_id'];
     return { id: text(row, 'id'), status: text(row, 'status'), revision: integer(row, 'revision'),
-      ...(typeof first === 'string' ? { firstMessageId: first } : {}) };
+      ...(typeof first === 'string' ? { firstMessageId: first, firstMessagePosition: integer(row, 'first_message_position') } : {}) };
   }
 
   async saveInstructions(scope: TrustedScope, runId: RunId, messages: readonly Message[]) {

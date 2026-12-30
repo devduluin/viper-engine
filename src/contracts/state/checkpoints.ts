@@ -41,7 +41,8 @@ export interface MessageStore {
   append(scope: TrustedScope, conversationId: ConversationId, input: MessageAppend): Promise<StateResult<{
     readonly revision: number; readonly positions: readonly number[];
   }>>;
-  read(scope: TrustedScope, conversationId: ConversationId, afterPosition: number, limit: number): Promise<StateResult<{
+  /** Descending pages use an exclusive upper bound and return newest first. */
+  read(scope: TrustedScope, conversationId: ConversationId, position: number, limit: number, order?: 'desc'): Promise<StateResult<{
     readonly revision: number; readonly messages: readonly StoredMessage[];
   }>>;
 }
@@ -58,9 +59,20 @@ export interface RunCheckpoint {
   /** Events with sequence <= this are part of the snapshot; stream from here. */
   readonly lastEventSequence: number;
   readonly execution?: { readonly revision: number; readonly state: import('../messages/json.js').JsonObject };
+  readonly inheritedTools?: readonly string[];
+  /** Unvalidated context of the previous run in this conversation; only on a run's first load, when the host accepts it. */
+  readonly priorContext?: PriorContext;
 }
+
+export interface PriorRunIdentity { readonly provider?: string; readonly model: string; readonly endedAt: number }
+export interface PriorContext extends PriorRunIdentity {
+  readonly checkpoint: import('../messages/json.js').JsonValue;
+  readonly historyWindowFirst?: string;
+}
+/** Host decision: is the previous run's provider prompt cache likely still warm, and worth keeping? */
+export type InheritContext = (prior: PriorRunIdentity) => boolean;
 
 export interface CheckpointReader {
   /** Fails with RangeError above `maxMessages` instead of loading an unbounded history. */
-  load(scope: TrustedScope, runId: RunId, options?: { readonly maxMessages?: number }): Promise<StateResult<RunCheckpoint>>;
+  load(scope: TrustedScope, runId: RunId, options?: { readonly maxMessages?: number; readonly inherit?: InheritContext }): Promise<StateResult<RunCheckpoint>>;
 }
