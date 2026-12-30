@@ -1,12 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { assertMessageHistory } from '../../../src/contracts/messages/history.js';
+import { ApiFailure } from '../../../src/contracts/api/failure.js';
 import { callsOf, finalText, harness, run, StubMcp, success } from './harness.js';
 
 function memory() {
   const queries: string[] = [];
-  return { queries, userMemory: { search: async (_scope: unknown, query: string) => {
+  const changes: { noteId: string; text?: string; conversationId?: string }[] = [];
+  return { queries, changes, userMemory: { search: async (_scope: unknown, query: string, _conversationId?: string) => {
     queries.push(query); return { schemaVersion: 1 as const, items: [], hasMore: false };
+  }, revise: async (_scope: unknown, conversationId: string, input: { noteId: string; text?: string }) => {
+    changes.push({ ...input, conversationId });
+    return { schemaVersion: 1 as const, noteId: input.noteId, revision: 2, status: 'deleted' as const,
+      trust: 'user_asserted' as const, createdAt: 1, updatedAt: 2 };
   } } };
 }
 const noMcp = () => new StubMcp(() => assert.fail('native memory must not dispatch MCP'));
@@ -60,4 +66,28 @@ test('memory rejects injected authority fields, malformed proposals, and calls w
   assert.equal(mixedResult.status, 'completed');
   assert.deepEqual(mcp.calls.map(call => call.toolCallId), ['m2']);
   assert.deepEqual(mixedResult.messages.filter(message => message.role === 'tool').map(message => message.outcome), ['success', 'success']);
+});
+
+test('conversation-scoped memory is corrected or forgotten only in the current conversation', async () => {
+  const service = memory();
+  const h = harness([callsOf(['m1', 'viper_memory_correct', { noteId: 'note-1', text: 'Panggil Om Figra' }]),
+    callsOf(['m2', 'viper_memory_forget', { noteId: 'note-1' }]), finalText('Sudah')], noMcp(), { deps: service });
+  const result = await run(h); assert.equal(result.status, 'completed');
+  assert.deepEqual(service.changes, [
+    { noteId: 'note-1', requestId: 'memory-m1', text: 'Panggil Om Figra', conversationId: h.input.conversationId },
+    { noteId: 'note-1', requestId: 'memory-m2', conversationId: h.input.conversationId }]);
+  const tools = result.messages.filter(message => message.role === 'tool');
+  assert.deepEqual(tools.map(message => message.outcome), ['success', 'success']);
+  assert.match(JSON.stringify(tools[0]), /user_memory_changed/);
+  assert.match(JSON.stringify(tools[1]), /removed/);
+});
+
+test('memory correction outside the conversation scope is refused without claiming success', async () => {
+  const h = harness([callsOf(['m1', 'viper_memory_forget', { noteId: 'note-outer' }]), finalText('Tidak bisa')], noMcp(),
+    { deps: { userMemory: { search: async () => ({ schemaVersion: 1 as const, items: [], hasMore: false }),
+      revise: async () => { throw new ApiFailure('NOT_FOUND'); } } } });
+  const result = await run(h); assert.equal(result.status, 'completed');
+  const tool = result.messages.find(message => message.role === 'tool');
+  assert.equal(tool?.role === 'tool' ? tool.outcome : undefined, 'error');
+  assert.match(JSON.stringify(tool), /memory settings/);
 });

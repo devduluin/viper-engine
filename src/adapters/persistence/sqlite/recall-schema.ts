@@ -55,3 +55,15 @@ BEGIN
     NEW.source_conversation_id, NEW.updated_at_ms);
 END;
 `;
+
+/**
+ * Conversation-scoped memory (migration 8). `memory_notes.scope_key = ''` is an account-wide note (unchanged
+ * behaviour); otherwise it equals the `memory_scope_key` of the conversation that owns it (e.g. one Telegram group)
+ * and the note is only listed/searched inside conversations with that same key.
+ */
+export const MEMORY_SCOPE_SCHEMA = `
+ALTER TABLE viper_engine.conversations ADD COLUMN memory_scope_key TEXT;
+ALTER TABLE viper_engine.memory_notes ADD COLUMN scope_key TEXT NOT NULL DEFAULT '';
+CREATE INDEX viper_engine.memory_notes_scope ON memory_notes(actor_id, app_id, tenant_key, scope_key) WHERE status = 'active';
+`;
+

@@ -41,7 +41,8 @@ export class EngineApi implements ApiHandler {
   private async createConversation(scope: TrustedScope, call: ApiCall) {
     return this.options.database.transaction(async stores => {
       const record = requireState(await stores.conversations.create(scope, { id: this.options.ids.next('conversation'),
-        at: this.options.clock.now(), ...(typeof call.body['title'] === 'string' ? { title: call.body['title'] } : {}) }));
+        at: this.options.clock.now(), ...(typeof call.body['title'] === 'string' ? { title: call.body['title'] } : {}),
+        ...(typeof call.body['memoryScopeKey'] === 'string' ? { memoryScopeKey: call.body['memoryScopeKey'] } : {}) }));
       return { schemaVersion: 1, conversationId: record.id, revision: record.revision,
         createdAt: record.createdAt, updatedAt: record.updatedAt, messages: [],
         ...(record.title === undefined ? {} : { title: record.title }) };

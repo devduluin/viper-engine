@@ -27,9 +27,9 @@ export class SqliteConversationStore implements ConversationStore {
 
   async create(scope: TrustedScope, input: Parameters<ConversationStore['create']>[1]) {
     const row = await this.pool.query(`INSERT INTO viper_engine.conversations
-      (id, actor_id, app_id, tenant_key, title, created_at_ms, updated_at_ms)
-      VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *`,
-    [input.id, ...ownerColumns(scope), input.title ?? null, input.at, input.at]);
+      (id, actor_id, app_id, tenant_key, title, memory_scope_key, created_at_ms, updated_at_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+    [input.id, ...ownerColumns(scope), input.title ?? null, input.memoryScopeKey ?? null, input.at, input.at]);
     return stateOk(conversationRecord(row.rows[0]));
   }
 

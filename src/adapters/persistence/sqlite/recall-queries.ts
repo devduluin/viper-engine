@@ -20,9 +20,9 @@ export async function getNote(tx: SqlQueryable, scope: TrustedScope, id: string)
   return result.rows[0] === undefined ? stateConflict({ code: 'not_found', message: 'Note not found' }) : stateOk(note(result.rows[0]));
 }
 
-export async function duplicateNote(tx: SqlQueryable, scope: TrustedScope, value: string): Promise<RecallNote | undefined> {
+export async function duplicateNote(tx: SqlQueryable, scope: TrustedScope, value: string, scopeKey = ''): Promise<RecallNote | undefined> {
   const result = await tx.query(`${NOTE_SELECT} WHERE ${NOTE_OWNER} AND n.status = 'active'
-    AND ${MESSAGE_TEXT} = ? ORDER BY n.id LIMIT 1`, [...ownerColumns(scope), value]);
+    AND n.scope_key = ? AND ${MESSAGE_TEXT} = ? ORDER BY n.id LIMIT 1`, [...ownerColumns(scope), scopeKey, value]);
   return result.rows[0] === undefined ? undefined : note(result.rows[0]);
 }
 
@@ -45,7 +45,10 @@ export async function search(tx: SqlQueryable, scope: TrustedScope, input: Searc
 export async function notes(tx: SqlQueryable, scope: TrustedScope, input: NoteQuery) {
   const result = await tx.query(`${NOTE_SELECT} WHERE ${NOTE_OWNER} AND n.status = 'active'
     AND (? IS NULL OR instr(unicode_lower(${MESSAGE_TEXT}), unicode_lower(?)) > 0)
-    ORDER BY n.updated_at_ms DESC, n.id DESC LIMIT ?`, [...ownerColumns(scope), input.query ?? null, input.query ?? null, input.limit + 1]);
+    AND (n.scope_key = '' OR n.scope_key = (SELECT c.memory_scope_key FROM viper_engine.conversations c
+      WHERE c.id = ? AND c.actor_id = n.actor_id AND c.app_id = n.app_id AND c.tenant_key = n.tenant_key))
+    ORDER BY n.updated_at_ms DESC, n.id DESC LIMIT ?`, [...ownerColumns(scope), input.query ?? null, input.query ?? null,
+      input.conversationId ?? null, input.limit + 1]);
   return page(result.rows.map(note), input.limit);
 }
 

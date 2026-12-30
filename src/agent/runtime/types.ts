@@ -110,7 +110,7 @@ export interface ClientToolPort {
 export interface RunLoopDependencies {
   /** Sub-agent tools bound to this run (PLAN-SUBAGENTS); absent = no sub-agents (host off, or depth limit reached). */
   readonly agents?: import('./agent-port.js').AgentPort;
-  readonly userMemory?: Pick<import('../../contracts/recall/user-memory.js').UserMemoryPort, 'search'>;
+  readonly userMemory?: Pick<import('../../contracts/recall/user-memory.js').UserMemoryPort, 'search' | 'revise'>;
   readonly contextEvidence?: ContextEvidenceProvider;
   /**
    * Mid-run user messages (steering) waiting for this run, oldest first. Called only at step boundaries where

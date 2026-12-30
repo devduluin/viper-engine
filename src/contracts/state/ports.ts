@@ -22,6 +22,8 @@ import type {
 export interface ConversationStore {
   create(scope: TrustedScope, input: {
     readonly id: ConversationId; readonly title?: string; readonly at: number;
+    /** Channel-stable memory scope shared by every conversation of one chat (e.g. one Telegram group). */
+    readonly memoryScopeKey?: string;
   }): Promise<StateResult<ConversationRecord>>;
   get(scope: TrustedScope, id: ConversationId): Promise<StateResult<ConversationRecord>>;
 }

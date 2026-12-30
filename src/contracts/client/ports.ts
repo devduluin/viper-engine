@@ -8,7 +8,7 @@ export interface ClientCheckpoint { readonly runId: string; readonly cursor: str
 export interface ClientEvent { readonly event: DurableEventView; readonly cursor: string }
 export interface EngineClientPort {
   capabilities(options?: ClientRead): Promise<CapabilitiesView>;
-  createConversation(body?: { readonly title?: string }, options?: ClientRead): Promise<ConversationView>;
+  createConversation(body?: { readonly title?: string; readonly memoryScopeKey?: string }, options?: ClientRead): Promise<ConversationView>;
   conversations(options?: ClientPage): Promise<ConversationPageView>;
   conversation(id: string, options?: ClientPage): Promise<ConversationView>;
   deleteConversation(id: string, options?: ClientRead): Promise<ConversationDeletedView>;

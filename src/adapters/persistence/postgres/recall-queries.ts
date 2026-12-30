@@ -21,6 +21,8 @@ export async function search(tx: SqlQueryable, scope: TrustedScope, input: Searc
 export async function notes(tx: SqlQueryable, scope: TrustedScope, input: NoteQuery) {
   const result = await tx.query(`${NOTE_SELECT} WHERE ${NOTE_OWNER} AND n.status = 'active'
     AND ($4::text IS NULL OR strpos(lower(${MESSAGE_TEXT}), lower($4)) > 0)
-    ORDER BY n.updated_at DESC, n.id DESC LIMIT $5`, [...ownerColumns(scope), input.query ?? null, input.limit + 1]);
+    AND (n.scope_key = '' OR n.scope_key = (SELECT c.memory_scope_key FROM viper_engine.conversations c
+      WHERE c.id = $5 AND c.actor_id = n.actor_id AND c.app_id = n.app_id AND c.tenant_key = n.tenant_key))
+    ORDER BY n.updated_at DESC, n.id DESC LIMIT $6`, [...ownerColumns(scope), input.query ?? null, input.conversationId ?? null, input.limit + 1]);
   return page(result.rows.map(note), input.limit);
 }

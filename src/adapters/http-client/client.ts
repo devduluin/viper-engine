@@ -29,7 +29,7 @@ export class EngineHttpClient implements EngineClientPort {
     this.transport.requestBytes = Math.min(this.transport.config.requestBytes, view.limits.requestBytes);
     this.transport.eventBytes = Math.min(this.transport.config.eventBytes, view.limits.eventBytes); return view;
   }
-  createConversation(body: { readonly title?: string } = {}, options: ClientRead = {}) {
+  createConversation(body: { readonly title?: string; readonly memoryScopeKey?: string } = {}, options: ClientRead = {}) {
     return this.transport.request('/api/v1/conversations', 'ConversationSnapshot', 201, this.transport.codec.request('CreateConversation', body), options);
   }
   conversations(options: ClientPage = {}) {

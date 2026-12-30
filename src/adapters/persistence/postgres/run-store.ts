@@ -29,11 +29,12 @@ function owned<R extends { readonly owner: RunRecord['owner'] }>(record: R | und
 export class PostgresConversationStore implements ConversationStore {
   constructor(private readonly pool: SqlPool) {}
 
-  async create(scope: TrustedScope, input: { readonly id: ConversationId; readonly title?: string; readonly at: number }) {
+  async create(scope: TrustedScope, input: { readonly id: ConversationId; readonly title?: string; readonly at: number;
+    readonly memoryScopeKey?: string }) {
     const result = await this.pool.query(`INSERT INTO viper_engine.conversations
-        (id, actor_id, app_id, tenant_key, title, created_at, updated_at)
-      VALUES ($1, $2, $3, $4, $5, ${MS_PARAM(6)}, ${MS_PARAM(6)}) RETURNING ${CONVERSATION_COLUMNS}`,
-    [input.id, ...ownerColumns(scope), input.title ?? null, input.at]);
+        (id, actor_id, app_id, tenant_key, title, memory_scope_key, created_at, updated_at)
+      VALUES ($1, $2, $3, $4, $5, $6, ${MS_PARAM(7)}, ${MS_PARAM(7)}) RETURNING ${CONVERSATION_COLUMNS}`,
+    [input.id, ...ownerColumns(scope), input.title ?? null, input.memoryScopeKey ?? null, input.at]);
     return stateOk(conversationRecord(result.rows[0]));
   }
 

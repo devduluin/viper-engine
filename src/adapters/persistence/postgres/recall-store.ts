@@ -17,17 +17,17 @@ export class PostgresRecallStore implements RecallStore {
   private read<T>(scope: TrustedScope, work: (tx: SqlQueryable) => Promise<T>) {
     assertTrustedScope(scope); return withSnapshot(this.pool, async tx => { await tx.query("SET LOCAL statement_timeout = '5s'"); return work(tx); });
   }
-  private write(scope: TrustedScope, id: string, action: 'created' | 'corrected' | 'deleted', at: number, input?: NoteSource, revision?: number) {
+  private write(scope: TrustedScope, id: string, action: 'created' | 'corrected' | 'deleted', at: number, input?: NoteSource, revision?: number, scopeKey = '') {
     parseId('note', id); if (revision !== undefined) parseRevision(revision);
     if (input !== undefined) input = noteSource(input);
     assertTrustedScope(scope); return withTransaction(this.pool, async tx => {
-      await tx.query("SET LOCAL statement_timeout = '5s'"); return change(tx, scope, id, action, at, input, revision);
+      await tx.query("SET LOCAL statement_timeout = '5s'"); return change(tx, scope, id, action, at, input, revision, scopeKey);
     });
   }
   search(scope: TrustedScope, input: SearchQuery) { input = searchQuery(input); return this.read(scope, tx => search(tx, scope, input)); }
   notes(scope: TrustedScope, input: NoteQuery) { input = noteQuery(input); return this.read(scope, tx => notes(tx, scope, input)); }
   get(scope: TrustedScope, id: string) { parseId('note', id); return this.read(scope, tx => getNote(tx, scope, id)); }
-  create(scope: TrustedScope, id: string, input: NoteSource, at: number) { return this.write(scope, id, 'created', at, input); }
+  create(scope: TrustedScope, id: string, input: NoteSource, at: number, scopeKey = '') { return this.write(scope, id, 'created', at, input, undefined, scopeKey); }
   correct(scope: TrustedScope, id: string, revision: number, input: NoteSource, at: number) { return this.write(scope, id, 'corrected', at, input, revision); }
   delete(scope: TrustedScope, id: string, revision: number, at: number) { return this.write(scope, id, 'deleted', at, undefined, revision); }
   changes(scope: TrustedScope, id: string, limit: number) {

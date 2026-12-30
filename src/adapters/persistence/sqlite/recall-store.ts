@@ -22,12 +22,12 @@ async function nextRevision(tx: SqlQueryable, scope: TrustedScope, id: string, e
   return stateOk(current.value.revision + 1);
 }
 
-async function writeNote(tx: SqlQueryable, scope: TrustedScope, id: string, action: Action, revision: number, at: number, source?: NoteSource) {
+async function writeNote(tx: SqlQueryable, scope: TrustedScope, id: string, action: Action, revision: number, at: number, source?: NoteSource, scopeKey = '') {
   const sourceFields = [source?.conversationId ?? null, source?.messageId ?? null];
   if (action === 'created') {
     await tx.query(`INSERT INTO viper_engine.memory_notes (id, actor_id, app_id, tenant_key, source_conversation_id,
-      source_message_id, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    [id, ...ownerColumns(scope), ...sourceFields, at, at]);
+      source_message_id, created_at_ms, updated_at_ms, scope_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, ...ownerColumns(scope), ...sourceFields, at, at, scopeKey]);
     return;
   }
   await tx.query(`UPDATE viper_engine.memory_notes SET source_conversation_id = ?, source_message_id = ?, updated_at_ms = ?,
@@ -55,8 +55,8 @@ export class SqliteRecallStore implements RecallStore {
     return getNote(this.pool, scope, parseId('note', id));
   }
 
-  create(scope: TrustedScope, id: string, source: NoteSource, at: number) {
-    return this.change(scope, id, 'created', at, noteSource(source));
+  create(scope: TrustedScope, id: string, source: NoteSource, at: number, scopeKey = '') {
+    return this.change(scope, id, 'created', at, noteSource(source), undefined, scopeKey);
   }
 
   correct(scope: TrustedScope, id: string, revision: number, source: NoteSource, at: number) {
@@ -87,7 +87,7 @@ export class SqliteRecallStore implements RecallStore {
     });
   }
 
-  private change(scope: TrustedScope, id: string, action: Action, at: number, source?: NoteSource, revision?: number): Promise<StateResult<RecallNote>> {
+  private change(scope: TrustedScope, id: string, action: Action, at: number, source?: NoteSource, revision?: number, scopeKey = ''): Promise<StateResult<RecallNote>> {
     assertTrustedScope(scope);
     const noteId = parseId('note', id);
     return withTransaction(this.pool, async tx => {
@@ -97,7 +97,7 @@ export class SqliteRecallStore implements RecallStore {
         const statement = await userStatement(tx, scope, source);
         if (!statement.ok) return statement;
       }
-      await writeNote(tx, scope, noteId, action, next.value, at, source);
+      await writeNote(tx, scope, noteId, action, next.value, at, source, scopeKey);
       return getNote(tx, scope, noteId);
     });
   }

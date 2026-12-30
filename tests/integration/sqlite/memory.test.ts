@@ -48,6 +48,44 @@ test('SQLite memory is scoped, deduplicated, revision checked, and audited witho
   } finally { await pool.end(); }
 });
 
+test('conversation-scoped memory lives only in its chat scope and is revised there by the agent', async () => {
+  const pool = new SqlitePool({ engine: ':memory:' });
+  try {
+    await migrateSqlitePrototype(pool);
+    const memory = new SqliteUserMemoryStore(pool, { now: () => AT }, ids);
+    const recall = new SqliteRecallStore(pool);
+    const conversations = new SqliteConversationStore(pool);
+    const group = parseId('conversation', 'group-conv-1'); const groupAgain = parseId('conversation', 'group-conv-2');
+    const privateChat = parseId('conversation', 'private-conv');
+    assert.ok((await conversations.create(owner, { id: group, at: AT, memoryScopeKey: 'telegram-group:-1001' })).ok);
+    assert.ok((await conversations.create(owner, { id: groupAgain, at: AT, memoryScopeKey: 'telegram-group:-1001' })).ok);
+    assert.ok((await conversations.create(owner, { id: privateChat, at: AT })).ok);
+    const account = await memory.save(owner, { requestId: 'account-1', text: 'Panggil saya Kang Ardi' });
+    const scoped = await memory.save(owner, { requestId: 'group-1', text: 'Di grup ini panggil Om Figra', scopeConversationId: group });
+    assert.equal(scoped.scope, 'conversation');
+    assert.equal(account.scope, undefined);
+    assert.equal((await recall.notes(owner, { query: 'figra', limit: 10, conversationId: group })).items[0]?.noteId, scoped.noteId);
+    assert.equal((await recall.notes(owner, { query: 'figra', limit: 10, conversationId: groupAgain })).items[0]?.noteId, scoped.noteId);
+    assert.deepEqual((await recall.notes(owner, { query: 'figra', limit: 10, conversationId: privateChat })).items, []);
+    assert.deepEqual((await recall.notes(owner, { query: 'figra', limit: 10 })).items, []);
+    assert.deepEqual((await recall.notes(owner, { limit: 10, conversationId: group })).items.map(note => note.noteId).sort(),
+      [account.noteId, scoped.noteId].sort());
+    await assert.rejects(memory.save(owner, { requestId: 'private-scope', text: 'Tidak boleh', scopeConversationId: privateChat }),
+      { code: 'INVALID_REQUEST' });
+    const duplicate = await memory.save(owner, { requestId: 'group-2', text: 'Di grup ini panggil Om Figra', scopeConversationId: group });
+    assert.equal(duplicate.noteId, scoped.noteId);
+    const corrected = await memory.revise(owner, group, { requestId: 'revise-1', noteId: scoped.noteId,
+      text: 'Di grup ini panggil Om Figra ya' });
+    assert.equal(corrected.revision, 2); assert.equal(corrected.scope, 'conversation');
+    assert.equal(corrected.text, 'Di grup ini panggil Om Figra ya');
+    await assert.rejects(memory.revise(owner, privateChat, { requestId: 'revise-2', noteId: scoped.noteId, text: 'x' }), { code: 'NOT_FOUND' });
+    await assert.rejects(memory.revise(owner, group, { requestId: 'revise-3', noteId: account.noteId, text: 'x' }), { code: 'NOT_FOUND' });
+    const removed = await memory.revise(owner, groupAgain, { requestId: 'revise-4', noteId: scoped.noteId });
+    assert.equal(removed.status, 'deleted');
+    assert.equal((await recall.notes(owner, { query: 'figra', limit: 10, conversationId: group })).items.length, 0);
+  } finally { await pool.end(); }
+});
+
 const conversationId = parseId('conversation', 'learning-conv');
 const runId = parseId('run', 'learning-run');
 const candidate = 'Gunakan hasil terbaru.';

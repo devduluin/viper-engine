@@ -11,12 +11,14 @@ export function registerMemoryRoutes(app: FastifyInstance, memory: UserMemoryPor
   scopeFor: (request: FastifyRequest) => TrustedScope, validate: ReturnType<typeof apiValidation>) {
   app.get('/api/v1/memory', async request => {
     const query = validate.request('MemoryListRequest', frameworkRecord(request.query));
-    return validate.response('MemoryPage', await memory.list(scopeFor(request), query['query'] as string | undefined));
+    return validate.response('MemoryPage', await memory.list(scopeFor(request), query['query'] as string | undefined,
+      query['conversationId'] as string | undefined));
   });
   app.post('/api/v1/memory', async request => {
     const body = validate.request('MemorySaveRequest', request.body);
     return validate.response('MemoryNote', await memory.save(scopeFor(request), {
-      text: String(body['text']), requestId: String(body['requestId']) }));
+      text: String(body['text']), requestId: String(body['requestId']),
+      ...(typeof body['scopeConversationId'] === 'string' ? { scopeConversationId: body['scopeConversationId'] } : {}) }));
   });
   app.post('/api/v1/memory/:noteId/correct', async request => {
     const body = validate.request('MemoryCorrectRequest', request.body);

@@ -2,7 +2,8 @@ import { array, digest, id, literal, object, ref, revision, text, uri } from './
 import { RUN_TOKEN_BUDGETS } from '../models/budget-profiles.js';
 
 export const REQUEST_SCHEMAS = {
-  CreateConversation: object({ title: { type: 'string', minLength: 1, maxLength: 200 } }, []),
+  CreateConversation: object({ title: { type: 'string', minLength: 1, maxLength: 200 },
+    memoryScopeKey: { type: 'string', minLength: 1, maxLength: 128, pattern: '^[!-~]+$' } }, []),
   ResourceSelection: object({ connectionId: id, uri }),
   PromptSelection: object({ connectionId: id, name: text,
     arguments: { type: 'object', maxProperties: 32, additionalProperties: { type: 'string', maxLength: 4096 } },

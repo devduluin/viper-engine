@@ -29,6 +29,9 @@ function memoryPort(hits: string[]) {
       hits.push(query);
       return { schemaVersion: 1 as const, items: [], hasMore: false };
     },
+    revise: async (_scope: unknown, _conversationId: string, input: { noteId: string }) => ({
+      schemaVersion: 1 as const, noteId: input.noteId, revision: 2, status: 'deleted' as const, trust: 'user_asserted' as const,
+      createdAt: 1, updatedAt: 2 }),
   };
 }
 

@@ -5,7 +5,7 @@ import { JOURNAL_SPIKE_SCHEMA } from './journal-schema.js';
 import { MESSAGE_SPIKE_SCHEMA } from './message-schema.js';
 import type { SqlitePool } from './pool.js';
 import { RUN_SPIKE_SCHEMA } from './run-schema.js';
-import { RECALL_SCHEMA } from './recall-schema.js';
+import { RECALL_SCHEMA, MEMORY_SCOPE_SCHEMA } from './recall-schema.js';
 import { LEARNING_EVIDENCE_SCHEMA } from './learning-evidence-schema.js';
 import { LEARNING_SCHEMA } from './learning-schema.js';
 import { LEARNING_GUARDS } from './learning-guards.js';
@@ -22,6 +22,7 @@ const MIGRATIONS = Object.freeze([
   defineMigration(5, 'agent_settlement', AGENT_SETTLEMENT_SCHEMA),
   defineMigration(6, 'agent_park_guard', AGENT_PARK_GUARD_SCHEMA),
   defineMigration(7, 'approvals_by_run', APPROVALS_BY_RUN_SCHEMA),
+  defineMigration(8, 'memory_scope', MEMORY_SCOPE_SCHEMA),
 ]);
 
 export function migrateSqlitePrototype(pool: SqlitePool): Promise<MigrationReport> {

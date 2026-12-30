@@ -19,5 +19,6 @@ export function searchQuery(value: SearchQuery): SearchQuery {
     ...(value.conversationId === undefined ? {} : { conversationId: parseId('conversation', value.conversationId) }) });
 }
 export function noteQuery(value: NoteQuery): NoteQuery {
-  return Object.freeze({ limit: recallLimit(value.limit), ...(value.query === undefined ? {} : { query: recallQuery(value.query) }) });
+  return Object.freeze({ limit: recallLimit(value.limit), ...(value.query === undefined ? {} : { query: recallQuery(value.query) }),
+    ...(value.conversationId === undefined ? {} : { conversationId: parseId('conversation', value.conversationId) }) });
 }
