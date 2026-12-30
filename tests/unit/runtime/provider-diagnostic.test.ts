@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import Anthropic from '@anthropic-ai/sdk';
+import OpenAI from 'openai';
 import { providerDiagnostic } from '../../../src/adapters/models/diagnostic.js';
 import { modelFailureFrom } from '../../../src/adapters/models/anthropic/errors.js';
+import { modelFailureFrom as openaiFailure } from '../../../src/adapters/models/openai/errors.js';
 
 const rejected = (message: string, type = 'invalid_request_error', status = 400) =>
   Anthropic.APIError.generate(status, { type: 'error', error: { type, message } }, message, new Headers({ 'request-id': 'req_011abc' }));
@@ -47,4 +49,30 @@ test('an exhausted workspace quota is named as such, not mistaken for rejected c
 
   const credits = modelFailureFrom(rejected('Your credit balance is too low to access the API'));
   assert.match(credits.diagnostic ?? '', /cause=billing$/);
+});
+
+// Observed live 2026-12-31 on Qwen (DashScope): a sound request was refused with the error code `data_inspection_failed`
+// right after a tool result, and the same model answered normally minutes later. The code is where this provider puts the
+// reason, and the refusal is a screening of a sound request, so it is named and marked retryable (bounded by the
+// runtime's transient retries) whichever provider issued it.
+test('a provider content-inspection refusal is named from the error code and marked retryable', () => {
+  const qwen = openaiFailure(OpenAI.APIError.generate(400, { error: { code: 'data_inspection_failed', type: 'data_inspection_failed',
+    message: 'Input data may contain inappropriate content.' } }, 'private fixture', new Headers({ 'x-request-id': 'req_7415' })));
+  assert.equal(qwen.code, 'unsupported');
+  assert.match(qwen.diagnostic ?? '', /cause=content_inspection$/);
+  assert.ok(!JSON.stringify(qwen).includes('inappropriate'), 'provider text is never kept');
+  assert.equal(qwen.retryable, true);
+  assert.equal(qwen.unbilled, true);
+
+  const openai = openaiFailure(OpenAI.APIError.generate(400, { error: { message: 'The request was rejected because it was considered high risk',
+    type: 'invalid_request_error', code: 'content_policy_violation' } }, 'x', new Headers()));
+  assert.match(openai.diagnostic ?? '', /cause=content_inspection$/);
+  assert.equal(openai.retryable, true);
+
+  const anthropic = modelFailureFrom(rejected('Output blocked by content filtering policy'));
+  assert.match(anthropic.diagnostic ?? '', /cause=content_inspection$/);
+  assert.equal(anthropic.retryable, true);
+
+  const badShape = openaiFailure(OpenAI.APIError.generate(400, { error: { message: 'max_tokens: 40000 > 32000' } }, 'x', new Headers()));
+  assert.equal(badShape.retryable, false, 'a plain rejected request stays non-retryable');
 });

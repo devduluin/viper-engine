@@ -118,3 +118,36 @@ test('a transient wait never runs past the run deadline and Stop cancels it', as
   const stopped = await run(harness([unreachable, finalText('never')], mcp, { input: { signal: controller.signal }, deps: { retryDelaysMs: [60_000] } }));
   assert.equal(stopped.status, 'cancelled');
 });
+
+// Observed live 2026-12-31: Qwen (DashScope) refused a request with `data_inspection_failed` after a tool result and the
+// run failed at once. The refusal is a screening of a sound, unbilled request, so it is retried on the bounded transient
+// path like a network hiccup — for every provider that reports it, not just Qwen.
+const contentRefusal: ModelResult = {
+  ok: false,
+  error: { code: 'unsupported', message: 'Model provider rejected the request (400)', retryable: true, unbilled: true,
+    diagnostic: '400 data_inspection_failed req_7415 cause=content_inspection' },
+  usage: USAGE,
+};
+
+test('a provider content-inspection refusal waits and retries, then the run continues', async () => {
+  const mcp = new StubMcp(() => success({}));
+  const h = harness([contentRefusal, finalText('Answered after the retry')], mcp, { deps: { retryDelaysMs: [1, 1] } });
+  const result = await run(h);
+  assert.deepEqual([result.status, result.reason], ['completed', 'final_answer']);
+  assert.equal(result.modelCalls, 2, 'the retry is an ordinary model call');
+});
+
+test('a content-inspection refusal that keeps refusing is bounded and ends as model_failure', async () => {
+  const mcp = new StubMcp(() => assert.fail('no dispatch'));
+  const result = await run(harness([contentRefusal, contentRefusal], mcp, { deps: { retryDelaysMs: [1] } }));
+  assert.deepEqual([result.status, result.reason], ['failed', 'model_failure']);
+  assert.equal(result.modelCalls, 2);
+});
+
+test('another rejected request without the content-inspection cause is not retried', async () => {
+  const refused: ModelResult = { ok: false, error: { code: 'unsupported', message: 'Model provider rejected the request (400)',
+    retryable: true, unbilled: true, diagnostic: '400 invalid_request_error cause=prompt_too_long:214933>200000' }, usage: USAGE };
+  const result = await run(harness([refused, finalText('must not retry')], new StubMcp(() => assert.fail('no dispatch')),
+    { deps: { retryDelaysMs: [1, 1] } }));
+  assert.deepEqual([result.status, result.reason, result.modelCalls], ['failed', 'model_failure', 1]);
+});

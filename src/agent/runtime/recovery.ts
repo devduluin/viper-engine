@@ -10,6 +10,13 @@ const MAX_OUTPUT_RETRIES = 2;
 /** Waits before retrying a transient provider failure (network, rate limit, overloaded/5xx, timeout). */
 export const TRANSIENT_RETRY_DELAYS_MS: readonly number[] = Object.freeze([5_000, 15_000, 30_000, 60_000]);
 const TRANSIENT_CODES: readonly ModelFailure['code'][] = ['transport', 'rate_limited', 'timeout'];
+/**
+ * A provider content-inspection refusal (Qwen `data_inspection_failed`, OpenAI content filter, ...): `unsupported`
+ * with this diagnostic slug. It screens a sound request before any output (unbilled), so it rides the transient retry path.
+ */
+function contentInspectionRefusal(failure: ModelFailure): boolean {
+  return failure.code === 'unsupported' && failure.diagnostic?.endsWith('cause=content_inspection') === true;
+}
 const DEADLINE_MARGIN_MS = 5_000;
 // Two retries: 2026-12-05 12 of 57 failed runs ended as invalid_model_response after one retry.
 const MAX_INVALID_RETRIES = 2;
@@ -90,7 +97,7 @@ export function recoverModelFailure(state: LoopState, failure: ModelFailure | 'i
  * wait would not fit before the run deadline. The wait is cancellable (Stop) and each retry is a charged model call.
  */
 export function transientRetryWait(context: StepContext, failure: ModelFailure): number | undefined {
-  if (!failure.retryable || !TRANSIENT_CODES.includes(failure.code)) return undefined;
+  if (!failure.retryable || (!TRANSIENT_CODES.includes(failure.code) && !contentInspectionRefusal(failure))) return undefined;
   const recovery = context.state.recovery ?? { outputRetries: 0, invalidRetries: 0, transientRetries: 0, boost: 1 };
   const delays = context.deps.retryDelaysMs ?? TRANSIENT_RETRY_DELAYS_MS;
   const wait = delays[recovery.transientRetries];

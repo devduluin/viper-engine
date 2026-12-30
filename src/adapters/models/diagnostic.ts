@@ -27,16 +27,31 @@ const CAUSES: readonly (readonly [RegExp, string])[] = [
   // reset date. Without this slug the whole class collapsed into `other`, which is why "the model refused the input"
   // looked like a content problem for weeks.
   [/usage limit|regain access|quota|exceeded your (?:current )?limit/i, 'quota_exhausted'],
+  // The provider's own content inspection refused the request before the model ran: Qwen/DashScope answers with the
+  // code `data_inspection_failed` (or "Input data may contain inappropriate content"); OpenAI/Azure name a content
+  // filter or a content policy violation; Anthropic mentions a content filtering policy. Observed live 2026-12-31 on
+  // Qwen: a sound request was refused after tool output, and the same model answered fine afterwards. Nothing was
+  // generated or billed, so a fresh attempt is safe.
+  [/data[_ -]?inspection|inappropriate content|inappropriate|content[_ -]?(?:policy|filter|moderation)|content_filter|content (?:exists? )?risk|high risk|flagged/i, 'content_inspection'],
 ];
 
-/** `cause:numbers` for a rejected request, or `other` when the wording matches nothing known. */
-function providerCause(message: unknown): string | undefined {
-  if (typeof message !== 'string' || message.length === 0) return undefined;
+/** The fixed-slug cause (with provider numbers, e.g. `prompt_too_long:214933>200000`) matching the wording, if any. */
+function causeMatch(text: unknown): string | undefined {
+  if (typeof text !== 'string' || text.length === 0) return undefined;
   for (const [pattern, slug] of CAUSES) {
-    const match = pattern.exec(message);
+    const match = pattern.exec(text);
     if (match !== null) return slug.replace(/\{(\d)\}/g, (_, group: string) => String(Number(match[Number(group) + 1] ?? 0)));
   }
-  return 'other';
+  return undefined;
+}
+
+/** Some providers (Qwen/DashScope) put the reason in the error code, not the message; try both. */
+function providerCause(message: unknown, code: unknown): string | undefined {
+  const fromMessage = causeMatch(message);
+  if (fromMessage !== undefined) return fromMessage;
+  const fromCode = causeMatch(code);
+  if (fromCode !== undefined) return fromCode;
+  return typeof message === 'string' && message.length > 0 ? 'other' : undefined;
 }
 
 /**
@@ -47,7 +62,7 @@ function providerCause(message: unknown): string | undefined {
 export function providerDiagnostic(error: ProviderApiError): string | undefined {
   const body = error.error !== null && typeof error.error === 'object' ? error.error as Record<string, unknown> : {};
   const nested = body['error'] !== null && typeof body['error'] === 'object' ? body['error'] as Record<string, unknown> : body;
-  const cause = nested['message'] === undefined ? undefined : providerCause(nested['message']);
+  const cause = providerCause(nested['message'], nested['type'] ?? nested['code']);
   const parts = [error.status === undefined ? '' : String(error.status), token(nested['type'] ?? nested['code'], 64),
     token(error.requestID, 80), cause === undefined ? '' : `cause=${cause}`].filter(Boolean);
   // The storage boundary refuses more than 200 characters.
@@ -63,11 +78,25 @@ function rejectedBeforeStream(error: ProviderApiError): boolean {
   return typeof error.status === 'number' && error.status >= 400 && error.status <= 599;
 }
 
+/** True when the diagnostic slug names a provider content-inspection refusal (Qwen data_inspection_failed, ...). */
+export function contentInspection(diagnostic: string | undefined): boolean {
+  return diagnostic?.endsWith('cause=content_inspection') === true;
+}
+
+/**
+ * A content-inspection refusal screens a sound request before any output and is unbilled: the runtime retries it on
+ * the bounded transient path, whichever provider issued it. A plain rejected request stays non-retryable.
+ */
+function refusalRetryable(failure: ModelFailure, diagnostic: string | undefined): boolean {
+  return failure.retryable || (failure.code === 'unsupported' && contentInspection(diagnostic));
+}
+
 export function withDiagnostic(failure: ModelFailure, error: unknown, isApiError: boolean): ModelFailure {
   if (!isApiError) return failure;
   const provider = error as ProviderApiError;
   const diagnostic = providerDiagnostic(provider);
   const unbilled = rejectedBeforeStream(provider) && failure.code !== 'cancelled' && failure.code !== 'timeout';
   if (diagnostic === undefined && !unbilled) return failure;
-  return Object.freeze({ ...failure, ...(diagnostic === undefined ? {} : { diagnostic }), ...(unbilled ? { unbilled: true as const } : {}) });
+  const retryable = refusalRetryable(failure, diagnostic);
+  return Object.freeze({ ...failure, retryable, ...(diagnostic === undefined ? {} : { diagnostic }), ...(unbilled ? { unbilled: true as const } : {}) });
 }
