@@ -5,7 +5,7 @@ import type { ModelRequest } from '../../contracts/models/gateway.js';
 import { containsFailureEvidence, rawContentText } from './key-facts.js';
 import { jsonBytes } from './memo.js';
 import { assistantCompaction } from './assistant-retention.js';
-import { LEGACY_MIN_SUMMARY_BYTES, renderingMode, renderMessage, shrinksContent } from './intra-turn-render.js';
+import { LEGACY_MIN_SUMMARY_BYTES, renderingMode, renderMessage, shrinksContent, SMALL_RESULT_BYTES } from './intra-turn-render.js';
 
 export { intraTurnPlan, replayIntraTurn } from './intra-turn-render.js';
 
@@ -113,6 +113,8 @@ function binaryCompact(request: ModelRequest, indices: readonly number[], budget
   return { request: fits(rounded, budget) ? rounded : best, fitted: true };
 }
 
+const isSmallResult = (message: Message) => jsonBytes(message.content) <= SMALL_RESULT_BYTES;
+
 const toHeader: Compactor = message => renderMessage(message, 'header');
 
 /** Stage 4: key-facts summaries (oldest first) shrink to the bare header measured from the original output. */
@@ -137,7 +139,7 @@ function withoutUnreadToolBatch(messages: readonly Message[], eligible: Readonly
  * Stage 1 compacts oldest completed non-skill tool outputs (keeping key facts); Stage 2 compacts oldest assistant text
  * and tool arguments; Stage 3 compacts protected skill_read outputs; Stage 4 drops the key facts of every compacted tool
  * output (header only, ~50 B each) when the summaries themselves still exceed the budget. Every stage is deterministic.
- * Older completed evidence goes first; the unread tool batch is kept intact when possible.
+ * Older completed evidence goes first; the unread tool batch and small results are kept intact when possible.
  */
 export function compactIntraTurn(request: ModelRequest, protectedIds: ReadonlySet<MessageId>, budget: ContextBudget,
   fits: Fits, aggressive = true): ModelRequest | undefined {
@@ -169,19 +171,20 @@ export function compactInheritedToolResults(request: ModelRequest, eligible: Rea
 }
 
 function compactStages(request: ModelRequest, eligible: ReadonlySet<MessageId>, skills: ReadonlySet<number>, budget: ContextBudget,
-  fits: Fits, keepSkills = false): ModelRequest | undefined {
+  fits: Fits, keepProtected = false): ModelRequest | undefined {
   const compact: Compactor = message => renderMessage(message, 'summary');
-  const tools = compactableToolIndices(request.messages, eligible, index => !skills.has(index), compact);
+  const tools = compactableToolIndices(request.messages, eligible,
+    index => !skills.has(index) && !(keepProtected && isSmallResult(request.messages[index]!)), compact);
   const ordinary = binaryCompact(request, tools, budget, fits, compact);
   if (ordinary.fitted) return ordinary.request;
   const assistant = assistantCompaction(ordinary.request.messages, eligible, budget.intraTurnAssistantNotes === true);
   const notes = binaryCompact(ordinary.request, assistant.indices, budget, fits, assistant.compact);
   if (notes.fitted) return notes.request;
-  const remaining = keepSkills ? notes : compactSkillResults(notes.request, eligible, skills, budget, fits, compact);
+  const remaining = keepProtected ? notes : compactSkillResults(notes.request, eligible, skills, budget, fits, compact);
   if (remaining.fitted) return remaining.request;
   const stubs = headerOnlyStage(remaining.request, eligible, budget, fits);
   if (stubs.fitted) return stubs.request;
-  if (keepSkills || !budget.intraTurnAssistantNotes) return undefined;
+  if (keepProtected || !budget.intraTurnAssistantNotes) return undefined;
   return compactProtectedNotes(stubs.request, eligible, budget, fits);
 }
 

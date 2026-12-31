@@ -112,7 +112,7 @@ test('a growing turn rewrites the cached prefix once per bucket, not on every re
 
 test('rounding is discarded when it expands a deduplicated observation past the input limit', () => {
   const duplicate = 'data row '.repeat(640) + '\nERROR ' + 'detail '.repeat(25) + '\nWARNING ' + 'note '.repeat(25);
-  const messages = [user('u', 'check'), ...['unique '.repeat(3100), 'x'.repeat(125), 'y'.repeat(125), duplicate, duplicate,
+  const messages = [user('u', 'check'), ...['unique '.repeat(3100), 'x'.repeat(650), 'y'.repeat(650), duplicate, duplicate,
     'different '.repeat(600), 'ok'].flatMap((text, index) => step(`t${index}`, 'read', text))];
   const original = request(messages);
   const projectedSize = (candidate: ModelRequest) => {

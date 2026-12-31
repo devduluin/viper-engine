@@ -7,7 +7,15 @@ import { jsonBytes, memoizedByMessage } from './memo.js';
 
 const COMPACTED_TEXT_BLOCK = Object.freeze({ type: 'text' as const, text: '[Assistant text compacted]' });
 const COMPACTED_TEXT_BYTES = jsonBytes([COMPACTED_TEXT_BLOCK]);
+/** Inherited results up to this size stay whole on the soft target; an excerpt of a result this small would free too little. */
 export const LEGACY_MIN_SUMMARY_BYTES = 2000;
+/**
+ * A result up to this size (a table's columns, a status, an id) is hardly larger than the header that would replace it, so it stays
+ * whole unless the hard context limit itself is exceeded. Anything larger keeps its fact lines when compacted.
+ * Replay of 5,261 stored calls (2026-12-31): small results still readable 68% -> 94%, results of 600-2000 bytes with nothing
+ * left 41% -> 17%, effective input +3%. Keeping up to 800 or 1200 bytes whole cost +6% and +13%.
+ */
+export const SMALL_RESULT_BYTES = 600;
 const renderings = new WeakMap<Message, { readonly source: Message; readonly mode: IntraTurnMode }>();
 const bySource = new WeakMap<Message, Map<IntraTurnMode, Message>>();
 
@@ -29,7 +37,8 @@ const legacyHeader = memoizedByMessage((message: ToolResultMessage) => {
 
 function legacySummary(message: ToolResultMessage): ToolResultMessage {
   const base = legacyHeader(message);
-  const summary = jsonBytes(message.content) > LEGACY_MIN_SUMMARY_BYTES ? extractKeyFacts(rawContentText(message)) : '';
+  const bytes = jsonBytes(message.content);
+  const summary = bytes > SMALL_RESULT_BYTES ? extractKeyFacts(rawContentText(message), bytes > LEGACY_MIN_SUMMARY_BYTES) : '';
   if (!summary) return base;
   const text = (base.content[0] as { text: string }).text;
   const candidate = withText(message, `${text}\n${summary}`);

@@ -94,8 +94,8 @@ function pickFacts(lines: readonly Line[], excerpt: string): readonly Line[] {
   return [...picked.values()].sort((a, b) => a.index - b.index);
 }
 
-export function extractKeyFacts(raw: string): string {
-  const excerpt = clipHead(normalized(clipHead(raw, MAX_HEAD_SCAN_CHARS)), MAX_HEAD_CHARS);
+export function extractKeyFacts(raw: string, withExcerpt = true): string {
+  const excerpt = withExcerpt ? clipHead(normalized(clipHead(raw, MAX_HEAD_SCAN_CHARS)), MAX_HEAD_CHARS) : '';
   const lines = boundedScanWindow(raw).split(/\r?\n/).map((text, index) => ({ index, text: text.trim() })).filter(line => line.text);
   const facts = pickFacts(lines, excerpt).map(line => `- ${clipLine(line.text)}`);
   const parts = [...(facts.length ? ['Key facts:', ...facts] : []), ...(excerpt ? [`Excerpt: ${excerpt}`] : [])];
