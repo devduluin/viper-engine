@@ -54,7 +54,7 @@ test('final stage falls back to the header-only form viper-pro parses when key f
     ...step('t2', 'os__python_execute', big), call('end', 'noop')];
   const keyFacts = compactIntraTurn(request(messages), ids(messages), budget, () => false);
   assert.equal(keyFacts, undefined);
-  const limit = (candidate: ModelRequest) => size(candidate) < 900;
+  const limit = (candidate: ModelRequest) => size(candidate) < 800;
   const out = compactIntraTurn(request(messages), ids(messages), budget, limit);
   assert.ok(out !== undefined);
   assert.match(textOf(out, 't1'), HEADER_RE);

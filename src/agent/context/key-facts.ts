@@ -79,10 +79,10 @@ function lastOverflowLine(lines: readonly Line[]): Line | undefined {
   return undefined;
 }
 
-function pickFacts(lines: readonly Line[], excerpt: string): readonly Line[] {
+function pickFacts(lines: readonly Line[], excerpt: string, limit: number): readonly Line[] {
   const picked = new Map<string, Line>();
   const add = (line: Line | undefined) => {
-    if (line === undefined || picked.size >= MAX_KEY_LINES) return;
+    if (line === undefined || picked.size >= limit) return;
     const key = clipLine(line.text);
     if (!picked.has(key)) picked.set(key, line);
   };
@@ -94,10 +94,10 @@ function pickFacts(lines: readonly Line[], excerpt: string): readonly Line[] {
   return [...picked.values()].sort((a, b) => a.index - b.index);
 }
 
-export function extractKeyFacts(raw: string, withExcerpt = true): string {
+export function extractKeyFacts(raw: string, withExcerpt = true, limit = MAX_KEY_LINES): string {
   const excerpt = withExcerpt ? clipHead(normalized(clipHead(raw, MAX_HEAD_SCAN_CHARS)), MAX_HEAD_CHARS) : '';
   const lines = boundedScanWindow(raw).split(/\r?\n/).map((text, index) => ({ index, text: text.trim() })).filter(line => line.text);
-  const facts = pickFacts(lines, excerpt).map(line => `- ${clipLine(line.text)}`);
+  const facts = pickFacts(lines, excerpt, limit).map(line => `- ${clipLine(line.text)}`);
   const parts = [...(facts.length ? ['Key facts:', ...facts] : []), ...(excerpt ? [`Excerpt: ${excerpt}`] : [])];
   return parts.join('\n');
 }

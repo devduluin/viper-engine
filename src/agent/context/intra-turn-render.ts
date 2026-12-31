@@ -16,6 +16,8 @@ export const LEGACY_MIN_SUMMARY_BYTES = 2000;
  * left 41% -> 17%, effective input +3%. Keeping up to 800 or 1200 bytes whole cost +6% and +13%.
  */
 export const SMALL_RESULT_BYTES = 600;
+/** Fact lines an old result keeps when its full summary no longer fits; problem lines are picked first. */
+const STUB_FACT_LINES = 2;
 const renderings = new WeakMap<Message, { readonly source: Message; readonly mode: IntraTurnMode }>();
 const bySource = new WeakMap<Message, Map<IntraTurnMode, Message>>();
 
@@ -29,16 +31,30 @@ function withText(message: ToolResultMessage, text: string): ToolResultMessage {
 /** The prefix is consumed by the Pro host. Its byte count always describes the original result. */
 const header = (message: ToolResultMessage) => `[Tool output compacted (${jsonBytes(message.content)} bytes omitted)]`;
 
+const overflowPath = (raw: string) => raw.match(/\.viper\/tmp\/mcp-output-[a-z0-9-]+\.txt\b/i)?.[0];
+
 const legacyHeader = memoizedByMessage((message: ToolResultMessage) => {
   const text = header(message);
-  const overflow = rawContentText(message).match(/\.viper\/tmp\/mcp-output-[a-z0-9-]+\.txt\b/i)?.[0];
+  const overflow = overflowPath(rawContentText(message));
   return withText(message, overflow ? `${text}\nFull output: ${overflow}` : text);
 });
 
 function legacySummary(message: ToolResultMessage): ToolResultMessage {
-  const base = legacyHeader(message);
   const bytes = jsonBytes(message.content);
-  const summary = bytes > SMALL_RESULT_BYTES ? extractKeyFacts(rawContentText(message), bytes > LEGACY_MIN_SUMMARY_BYTES) : '';
+  return headerWith(message, bytes > SMALL_RESULT_BYTES ? extractKeyFacts(rawContentText(message), bytes > LEGACY_MIN_SUMMARY_BYTES) : '');
+}
+
+function headerWithFacts(message: ToolResultMessage): ToolResultMessage {
+  if (jsonBytes(message.content) <= SMALL_RESULT_BYTES) return legacyHeader(message);
+  const raw = rawContentText(message);
+  // The header already names the overflow file; a line repeating it would take one of the two places.
+  const overflow = overflowPath(raw);
+  const facts = overflow ? raw.split('\n').filter(line => !line.includes(overflow)).join('\n') : raw;
+  return headerWith(message, extractKeyFacts(facts, false, STUB_FACT_LINES));
+}
+
+function headerWith(message: ToolResultMessage, summary: string): ToolResultMessage {
+  const base = legacyHeader(message);
   if (!summary) return base;
   const text = (base.content[0] as { text: string }).text;
   const candidate = withText(message, `${text}\n${summary}`);
@@ -89,6 +105,7 @@ function compactedAssistant(message: AssistantMessage, argsOnly: boolean): Assis
 function renderTool(message: ToolResultMessage, mode: IntraTurnMode): ToolResultMessage {
   switch (mode) {
     case 'summary': return legacySummary(message);
+    case 'header_facts_v1': return headerWithFacts(message);
     case 'header': return legacyHeader(message);
     default: return message;
   }
@@ -113,7 +130,7 @@ export function renderMessage(message: Message, mode: IntraTurnMode): Message {
 }
 
 function originalForMode(source: Message, mode: IntraTurnMode): Message {
-  return mode === 'summary' || mode === 'header' ? source : mediaSourceMessage(source);
+  return mode === 'args_only_v1' ? mediaSourceMessage(source) : source;
 }
 
 function buildUsefulRendering(original: Message, mode: IntraTurnMode): Message {

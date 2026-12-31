@@ -143,12 +143,18 @@ function compactRetained(selection: Selection, retained: readonly Message[], pro
   const eligible = retained.slice(selection.covered).filter((message, index) => message.role === 'tool'
     || (message.role === 'assistant' && (index + selection.covered >= protectedStart || (message.toolCalls?.length ?? 0) > 0)));
   const ids = new Set(eligible.map(message => message.id));
-  const target = aggressive ? budget : withHeadroom(budget, selection.request.maxOutputTokens, PROACTIVE_HEADROOM);
-  const request = candidateFits(selection.request, target) ? selection.request
-    : compactIntraTurn(selection.request, ids, target, candidateFits, aggressive)
-      ?? (aggressive ? undefined
-        : compactIntraTurn(selection.request, ids, withHeadroom(budget, selection.request.maxOutputTokens, FALLBACK_PROACTIVE_HEADROOM), candidateFits, false)
-          ?? compactIntraTurn(selection.request, ids, budget, candidateFits, false));
+  if (aggressive) {
+    const fitted = candidateFits(selection.request, budget) ? selection.request : compactIntraTurn(selection.request, ids, budget, candidateFits);
+    return fitted === undefined ? undefined : { ...selection, request: fitted };
+  }
+  const targets = [withHeadroom(budget, selection.request.maxOutputTokens, PROACTIVE_HEADROOM),
+    withHeadroom(budget, selection.request.maxOutputTokens, FALLBACK_PROACTIVE_HEADROOM), budget];
+  if (candidateFits(selection.request, targets[0]!)) return selection;
+  // Give up the spare room before the last facts: bare headers are used only when the target itself cannot hold the facts.
+  let request: ModelRequest | undefined;
+  for (const bareStubs of [false, true]) {
+    for (const target of targets) request ??= compactIntraTurn(selection.request, ids, target, candidateFits, false, bareStubs);
+  }
   return request === undefined ? undefined : { ...selection, request };
 }
 
