@@ -46,6 +46,35 @@ test('two unusable responses in a row are still recovered; the third ends the ru
   assert.deepEqual([exhausted.status, exhausted.reason], ['failed', 'invalid_model_response']);
 });
 
+// Observed live 2027-01-01: an adapter could not read one answer (`invalid_response`) and the whole run failed on the spot,
+// while the same defect found by the engine itself ('invalid') was retried. Both share one bounded path.
+const unreadable: ModelResult = { ok: false, error: { code: 'invalid_response', message: 'Model returned an invalid tool call or no usable content',
+  retryable: false }, usage: USAGE };
+
+test('an answer the adapter could not read is retried with the transient instruction, then the run completes', async () => {
+  const h = harness([unreadable, finalText('Readable now')], new StubMcp(() => assert.fail('no dispatch')), { input: { maxOutputTokens: 1000 } });
+  const result = await run(h);
+  assert.deepEqual([result.status, result.reason, result.modelCalls], ['completed', 'final_answer', 2]);
+  assert.ok(h.model.requests[1]?.messages.some(message => message.role === 'system' && text(message).includes('could not be used')));
+  assert.equal(h.model.requests[1]?.maxOutputTokens, 1000, 'an unreadable answer does not raise the output allowance');
+  assert.deepEqual(result.messages.map(message => message.role), ['assistant'], 'the hint is never stored as history');
+});
+
+test('unreadable answers are bounded: the third in a row ends the run as a model failure with its code', async () => {
+  const h = harness([unreadable, unreadable, unreadable, finalText('must not be reached')], new StubMcp(() => assert.fail('no dispatch')));
+  const result = await run(h);
+  assert.deepEqual([result.status, result.reason, result.modelCalls], ['failed', 'model_failure', 3]);
+  assert.deepEqual(h.events.find(item => item.type === 'run_stopped'),
+    { type: 'run_stopped', status: 'failed', reason: 'model_failure', modelFailureCode: 'invalid_response' });
+});
+
+test('unreadable and invalid answers share one retry allowance', async () => {
+  const mcp = new StubMcp(() => success({ ok: true }));
+  const result = await run(harness([callsOf(['c1', 'lookup']), callsOf(['c1', 'lookup']), unreadable, unreadable, finalText('never')], mcp));
+  assert.deepEqual([result.status, result.reason, result.modelCalls], ['failed', 'model_failure', 4]);
+  assert.equal(mcp.calls.length, 1, 'no tool call is dispatched twice');
+});
+
 test('reaching a limit ends with an explanation and a way to continue instead of a bare failure', async () => {
   const mcp = new StubMcp(() => success({ ok: true }));
   const result = await run(harness([callsOf(['a', 'lookup']), callsOf(['b', 'lookup']), finalText('never')], mcp, { input: { maxModelCalls: 2 } }));

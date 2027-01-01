@@ -75,13 +75,13 @@ export function parseRecoveryState(value: unknown): ModelRecoveryState {
 }
 
 /**
- * A recoverable model failure becomes another model step instead of a failed run, like a coding agent continuing
- * after a cut-off answer: a larger output allowance (bounded by the token budget) and a transient instruction that is
- * sent with the retry only, never stored as conversation history. Each retry is an ordinary charged model call.
+ * A recoverable model failure becomes another charged model step instead of a failed run. A cut-off answer gets a larger
+ * output allowance (bounded by the token budget); an answer the adapter could not read (`invalid_response`) or the engine
+ * rejected ('invalid') shares one allowance. The transient instruction goes with the retry only, never into history.
  */
 export function recoverModelFailure(state: LoopState, failure: ModelFailure | 'invalid'): boolean {
   const recovery = state.recovery ?? { outputRetries: 0, invalidRetries: 0, transientRetries: 0, boost: 1 };
-  if (failure === 'invalid') {
+  if (failure === 'invalid' || failure.code === 'invalid_response') {
     if (recovery.invalidRetries >= MAX_INVALID_RETRIES) return false;
     state.recovery = { ...recovery, invalidRetries: recovery.invalidRetries + 1, notice: 'invalid_response' };
     return true;
